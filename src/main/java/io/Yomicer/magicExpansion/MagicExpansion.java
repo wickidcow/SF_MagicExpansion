@@ -65,7 +65,7 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
         saveDefaultConfig();
         ensureDefaultMarketCatalog();
         getLogger().info("§bLoading MagicExpansion...");
-        getLogger().info("The magic lives on! | Original MagicExpansion by Yomicer | Maintained by wickidcow");
+        getLogger().info("✦ ✨ Loading MagicExpansion... ✦ | Original MagicExpansion by Yomicer | Maintained by wickidcow");
         getLogger().info("Report issues: " + getBugTrackerURL());
 
         getLogger().info("Bundled English compatibility helpers are active; GuizhanLibPlugin is not required.");
