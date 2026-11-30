@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  VERSION: "1.1.20"
-  OUTPUT_NAME: "SF_MagicExpansion1.1.20.jar"
+  VERSION: "1.1.21"
+  OUTPUT_NAME: "SF_MagicExpansion1.1.21.jar"
 
 concurrency:
   group: magicexpansion-${{ github.workflow }}-${{ github.ref }}
@@ -30,7 +30,7 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-      - name: Install checksum-verified Apache Maven 3.10.0
+      - name: Install checksum-verified Apache Maven 3.10.2
         run: bash scripts/install_maven_3_10.sh
       - name: Install checksum-verified stable Slimefun API
         run: bash scripts/install_slimefun_api.sh
