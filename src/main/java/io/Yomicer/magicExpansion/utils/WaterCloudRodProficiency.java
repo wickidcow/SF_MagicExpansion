@@ -1,5 +1,7 @@
 package io.Yomicer.magicExpansion.utils;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -132,13 +134,17 @@ public final class WaterCloudRodProficiency {
         data.set(LV_KEY, PersistentDataType.INTEGER, updated.level());
         data.set(XP_KEY, PersistentDataType.INTEGER, updated.xp());
 
-        List<String> lore = meta.getLore() == null
-                ? new ArrayList<>() : new ArrayList<>(meta.getLore());
-        lore.removeIf(line -> line != null && isProficiencyLine(line));
-        lore.add("§b" + LORE_PREFIX + " §f" + getLevelName(updated.level())
-                + " §7(" + (updated.level() == MAX_LEVEL
-                ? "MAX" : updated.xp() + "/" + getRequirement(updated.level())) + ")");
-        meta.setLore(lore);
+        List<Component> existingLore = meta.lore();
+        List<Component> lore = existingLore == null
+                ? new ArrayList<>() : new ArrayList<>(existingLore);
+        // Convert only for recognition; never round-trip unrelated components through legacy strings.
+        lore.removeIf(line -> line != null && isProficiencyLine(
+                LegacyComponentSerializer.legacySection().serialize(line)));
+        lore.add(LegacyComponentSerializer.legacySection().deserialize(
+                "§b" + LORE_PREFIX + " §f" + getLevelName(updated.level())
+                        + " §7(" + (updated.level() == MAX_LEVEL
+                        ? "MAX" : updated.xp() + "/" + getRequirement(updated.level())) + ")"));
+        meta.lore(lore);
         rod.setItemMeta(meta);
         return updated;
     }
