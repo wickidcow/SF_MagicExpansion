@@ -31,6 +31,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -80,6 +83,7 @@ public final class ItemCatalogProbe extends JavaPlugin {
         require(plugin != null && plugin.isEnabled(), "MagicExpansion is not enabled");
         auditGen2FishPayoutMetadata();
         auditWaterCloudRodProficiency();
+        auditWaterCloudSavedRichLore();
         auditWaterCloudGuideItems();
 
         List<String> failures = new ArrayList<>();
@@ -452,6 +456,69 @@ public final class ItemCatalogProbe extends JavaPlugin {
                 "FISHING_ROD_BETWEEN_WATER_CLOUD_CYAN_BAMBOO"),
                 "Starter Cyan Bamboo rod must not receive upstream proficiency");
         getLogger().info("WATER_CLOUD_PROFICIENCY_PASS");
+    }
+
+    /**
+     * Exercise a disposable saved native rod with unrelated rich lore and typed
+     * data. Only proficiency presentation and its original two PDC keys may change.
+     */
+    private void auditWaterCloudSavedRichLore() {
+        String rodId = MagicExpansionItems.FISHING_ROD_BETWEEN_WATER_CLOUD_REED.getItemId();
+        SlimefunItem registered = SlimefunItem.getById(rodId);
+        require(registered != null, "Registered historical rod fixture missing");
+        ItemStack fixture = registered.getItem().clone();
+        ItemMeta meta = fixture.getItemMeta();
+        var ownerKey = new org.bukkit.NamespacedKey("audit", "historical_owner");
+        var ledgerKey = new org.bukkit.NamespacedKey("audit", "historical_ledger");
+        meta.getPersistentDataContainer().set(ownerKey, PersistentDataType.STRING, "synthetic-owner");
+        meta.getPersistentDataContainer().set(ledgerKey, PersistentDataType.LONG, 42L);
+        meta.getPersistentDataContainer().set(WaterCloudRodProficiency.LV_KEY, PersistentDataType.INTEGER, 2);
+        meta.getPersistentDataContainer().set(WaterCloudRodProficiency.XP_KEY, PersistentDataType.INTEGER, 598);
+        List<Component> lines = new ArrayList<>();
+        if (meta.lore() != null) {
+            lines.addAll(meta.lore());
+        }
+        lines.add(Component.text("Historical component")
+                .hoverEvent(HoverEvent.showText(Component.text("Synthetic tooltip")))
+                .clickEvent(ClickEvent.suggestCommand("/help"))
+                .insertion("synthetic-insertion"));
+        lines.add(Component.text("Water Cloud Proficiency: old"));
+        meta.lore(lines);
+        require(fixture.setItemMeta(meta), "Could not prepare historical rod fixture");
+
+        byte[] saved = fixture.serializeAsBytes();
+        ItemStack rod = ItemStack.deserializeBytes(saved);
+        List<Component> before = List.copyOf(rod.getItemMeta().lore());
+        require(before.size() == lines.size(), "Native fixture did not retain lore lines");
+        Component rich = before.get(before.size() - 2);
+        require(rich.hoverEvent() != null && rich.clickEvent() != null
+                        && "synthetic-insertion".equals(rich.insertion()),
+                "Native fixture did not retain the rich component before award");
+        require(WaterCloudRodProficiency.read(rod).equals(
+                        new WaterCloudRodProficiency.Progress(2, 598)),
+                "Native fixture did not retain old proficiency PDC");
+        var updated = WaterCloudRodProficiency.award(rod, WaterCloudRodProficiency.XP_SPECIAL);
+        require(updated.equals(new WaterCloudRodProficiency.Progress(3, 3)),
+                "Historical rod did not advance exactly once across its level threshold");
+        List<Component> after = rod.getItemMeta().lore();
+        require(after != null && after.size() == before.size(),
+                "Proficiency update did not replace exactly one lore line");
+        require(after.subList(0, after.size() - 1).equals(before.subList(0, before.size() - 1)),
+                "Proficiency award changed unrelated native Adventure components");
+        var pdc = rod.getItemMeta().getPersistentDataContainer();
+        require("synthetic-owner".equals(pdc.get(ownerKey, PersistentDataType.STRING))
+                        && Long.valueOf(42L).equals(pdc.get(ledgerKey, PersistentDataType.LONG)),
+                "Proficiency award changed unrelated typed PDC");
+        require(rod.getAmount() == fixture.getAmount() && rod.getType() == fixture.getType()
+                        && SlimefunItem.getByItem(rod) == registered,
+                "Proficiency award changed amount, material or registered identity");
+        require(java.util.Arrays.equals(saved, fixture.serializeAsBytes()),
+                "Original saved fixture was changed");
+        ItemStack reloaded = ItemStack.deserializeBytes(rod.serializeAsBytes());
+        require(WaterCloudRodProficiency.read(reloaded).equals(updated)
+                        && reloaded.getItemMeta().lore().equals(after),
+                "Updated rod lost proficiency or components on native serialization round trip");
+        getLogger().info("WATER_CLOUD_SAVED_RICH_LORE_PASS");
     }
 
     private void auditWaterCloudGuideItems() {
