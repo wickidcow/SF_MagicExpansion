@@ -41,6 +41,10 @@ def check_release_workflow(source: str) -> None:
         "git/ref/tags/$TAG",
         "HTTP 404",
         "skip-decompress: true",
+        "for ATTEMPT in $(seq 1 45)",
+        "actions/runs?head_sha=$TESTED_SHA&event=push&per_page=100",
+        'python3 scripts/verify_connected_release_gate.py runs "$RUNNER_TEMP/native-runs.json" "$TESTED_SHA" "$GITHUB_REPOSITORY"',
+        'python3 scripts/verify_connected_release_gate.py jobs "$RUNNER_TEMP/native-jobs.json" "$TESTED_SHA" "$NATIVE_RUN"',
         "run-id: ${{ github.event.workflow_run.id }}",
         "python3 scripts/verify_immutable_release_jar.py",
         'gh release create "$TAG" "dist/$NAME" --verify-tag',
@@ -56,6 +60,8 @@ def check_release_workflow(source: str) -> None:
         raise ValueError("Existing release check must occur before creation")
     if source.index("git/ref/tags/$TAG") >= source.index('gh release create "$TAG"'):
         raise ValueError("Existing tag must be rejected before release")
+    if source.index("verify_connected_release_gate.py jobs") >= source.index('gh release create "$TAG"'):
+        raise ValueError("Exact-master connected native proof must precede publication")
     for forbidden in ("--clobber", "gh release upload", "gh release edit",
                       "gh release delete", "git push --force", "git tag -f"):
         if forbidden in source:
@@ -103,9 +109,15 @@ class ReleasePolicyTest(unittest.TestCase):
                 'gh release create "$TAG" "dist/$NAME" --verify-tag',
                 'gh release upload "$TAG" "dist/$NAME" --clobber', 1))
 
+    def test_connected_native_gate_cannot_be_removed(self):
+        with self.assertRaises(ValueError):
+            check_release_workflow(self.workflow.replace(
+                "python3 scripts/verify_connected_release_gate.py jobs", "echo skipped", 1))
+
     def test_source_suite_runs_on_every_build(self):
         build = BUILDER.read_text(encoding="utf-8")
         self.assertIn("run: python3 -m unittest discover -s scripts -p 'test_verified_master_publisher.py' -v", build)
+        self.assertIn("run: python3 -m unittest discover -s scripts -p 'test_connected_release_gate.py' -v", build)
         self.assertIn("python3 scripts/verify_immutable_release_jar.py", build)
 
 

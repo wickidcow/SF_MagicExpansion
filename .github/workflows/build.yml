@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  VERSION: "1.1.22"
-  OUTPUT_NAME: "SF_MagicExpansion1.1.22.jar"
+  VERSION: "1.1.23"
+  OUTPUT_NAME: "SF_MagicExpansion1.1.23.jar"
 
 concurrency:
   group: magicexpansion-${{ github.workflow }}-${{ github.ref }}
@@ -54,6 +54,8 @@ jobs:
           fi
       - name: Test immutable master publisher and raw JAR integrity guards
         run: python3 -m unittest discover -s scripts -p 'test_verified_master_publisher.py' -v
+      - name: Test exact-master connected native release admission
+        run: python3 -m unittest discover -s scripts -p 'test_connected_release_gate.py' -v
       - name: Verify six-row mining robot menu contracts
         run: python3 scripts/verify_mining_robot_menu.py
       - name: Verify Paper/Purpur 1.21.11 compilation
