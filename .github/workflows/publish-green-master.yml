@@ -109,6 +109,27 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+      - name: Require both connected native lanes on this exact master
+        if: steps.gate.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NATIVE_RUN=''
+          for ATTEMPT in $(seq 1 45); do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" = "$TESTED_SHA"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$TESTED_SHA&event=push&per_page=100" > "$RUNNER_TEMP/native-runs.json"
+            RESULT=0
+            NATIVE_RUN="$(python3 scripts/verify_connected_release_gate.py runs "$RUNNER_TEMP/native-runs.json" "$TESTED_SHA" "$GITHUB_REPOSITORY")" || RESULT=$?
+            if [ "$RESULT" -eq 0 ]; then break; fi
+            if [ "$RESULT" -ne 75 ]; then exit "$RESULT"; fi
+            if [ "$ATTEMPT" -eq 45 ]; then
+              echo 'Exact-master connected native proof did not finish within the bounded release window.' >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN/jobs?per_page=100" > "$RUNNER_TEMP/native-jobs.json"
+          python3 scripts/verify_connected_release_gate.py jobs "$RUNNER_TEMP/native-jobs.json" "$TESTED_SHA" "$NATIVE_RUN"
       - name: Download only the verified build run's canonical raw JAR
         if: steps.gate.outputs.publish == 'true'
         uses: actions/download-artifact@v8
