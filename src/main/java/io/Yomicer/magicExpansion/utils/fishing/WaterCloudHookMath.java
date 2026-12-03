@@ -6,10 +6,8 @@ import java.util.Objects;
 /**
  * Scheduler- and world-independent Water Cloud alternate-fishing state rules.
  *
- * <p>Phase one only: this class does not register Bukkit events, schedule tasks,
- * create drops, debit bait, change experience bars, or enable the alternate
- * fishing system. Any future handler must own player/hook changes on the
- * correct region and retain FishingCompatibility and bait-payment gates.
+ * <p>The alternate event adapter owns player/hook scheduling and payment;
+ * these rules never access a Bukkit object or shared random generator.
  */
 public final class WaterCloudHookMath {
 
@@ -79,6 +77,16 @@ public final class WaterCloudHookMath {
         double increment = BASE_CHARGE_PER_TICK
                 + WaterCloudRodEffects.getNewChargeSpeedBonus(rodLevel) / 20.0;
         return Math.min(MAX_CHARGE, held + increment);
+    }
+
+    /** Horizontal angle from the angler's view to an immutable hook snapshot. */
+    public static double aimErrorDegrees(double dx, double dz, float yaw) {
+        if (!Double.isFinite(dx) || !Double.isFinite(dz) || !Float.isFinite(yaw)
+                || (dx == 0.0 && dz == 0.0)) {
+            return Double.NaN;
+        }
+        double degrees = -(Math.toDegrees(Math.atan2(dx, dz)) + yaw);
+        return ((degrees % 360.0 + 540.0) % 360.0) - 180.0;
     }
 
     /** A stale session must be discarded without paying any fish reward. */

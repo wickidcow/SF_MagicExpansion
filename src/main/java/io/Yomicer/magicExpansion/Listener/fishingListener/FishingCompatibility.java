@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Item;
 import org.bukkit.event.EventHandler;
@@ -29,6 +30,7 @@ public final class FishingCompatibility implements Listener {
     private final JavaPlugin owner;
     private final List<Consumer<PlayerFishEvent>> catchHandlers;
     private Consumer<PlayerFishEvent> castHandler;
+    private Predicate<PlayerFishEvent> alternateHandler;
     private Set<String> pluginNames = KNOWN_PLUGINS;
     private Mode mode = Mode.AUTO;
     private volatile State state = new State(false, List.of());
@@ -48,6 +50,11 @@ public final class FishingCompatibility implements Listener {
      */
     public void setCastHandler(Consumer<PlayerFishEvent> handler) {
         castHandler = handler;
+    }
+
+    /** The optional adapter must yield when handlesCatches() is false. */
+    public void setAlternateHandler(Predicate<PlayerFishEvent> handler) {
+        alternateHandler = handler;
     }
 
     /** Reads only the fishing compatibility settings; callers may reload config.yml first. */
@@ -116,8 +123,12 @@ public final class FishingCompatibility implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onFish(PlayerFishEvent event) {
+        Predicate<PlayerFishEvent> alternate = alternateHandler;
+        if (alternate != null && alternate.test(event)) {
+            return;
+        }
         if (!handlesCatches() || event.isCancelled()) {
             return;
         }

@@ -13,6 +13,7 @@ import io.Yomicer.magicExpansion.Listener.fishingListener.FishingCompatibility;
 import io.Yomicer.magicExpansion.Listener.fishingListener.PlayerFishingListener;
 import io.Yomicer.magicExpansion.Listener.fishingListener.PlayerFishingWaterCloudListener;
 import io.Yomicer.magicExpansion.Listener.fishingListener.WaterCloudClassicHookSpeed;
+import io.Yomicer.magicExpansion.Listener.fishingListener.WaterCloudAlternateFishing;
 import io.Yomicer.magicExpansion.Listener.magicItemEffectManager.ArrowHitLocationListener;
 import io.Yomicer.magicExpansion.Listener.magicItemEffectManager.ItemEffectAttackListener;
 import io.Yomicer.magicExpansion.Listener.magicItemEffectManager.ItemEffectKillListener;
@@ -57,6 +58,7 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
     private PluginInitializer pluginInitializer;
     private AIManager aiManager;
     private FishingCompatibility fishingCompatibility;
+    private WaterCloudAlternateFishing alternateFishing;
 
     @Override
     public void onEnable() {
@@ -122,9 +124,13 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
         getServer().getPluginManager().registerEvents(new ArrowHitLocationListener(), this);
         getServer().getPluginManager().registerEvents(new BasicBossAttackListener(), this);
         getServer().getPluginManager().registerEvents(new BasicBossDropListener(), this);
+        PlayerFishingWaterCloudListener waterCloud = new PlayerFishingWaterCloudListener();
         fishingCompatibility = new FishingCompatibility(this,
-                new PlayerFishingListener()::onFish, new PlayerFishingWaterCloudListener()::onFish);
+                new PlayerFishingListener()::onFish, waterCloud::onFish);
         fishingCompatibility.setCastHandler(new WaterCloudClassicHookSpeed(this)::onCast);
+        alternateFishing = new WaterCloudAlternateFishing(this, fishingCompatibility, waterCloud);
+        fishingCompatibility.setAlternateHandler(alternateFishing::onFish);
+        getServer().getPluginManager().registerEvents(alternateFishing, this);
         getServer().getPluginManager().registerEvents(fishingCompatibility, this);
         getServer().getPluginManager().registerEvents(new GuidePoolButtonListener(), this);
         getServer().getPluginManager().registerEvents(new GuideVirtualGroupClickListener(), this);
@@ -206,6 +212,7 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        if (alternateFishing != null) alternateFishing.shutdown();
         io.Yomicer.magicExpansion.items.misc.weapon.StarShardsSword.shutdown();
         if (pluginInitializer != null) {
             pluginInitializer.getAltarManager().cancelAllTasks();
@@ -242,6 +249,10 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
 
     public FishingCompatibility getFishingCompatibility() {
         return fishingCompatibility;
+    }
+
+    public WaterCloudAlternateFishing getAlternateFishing() {
+        return alternateFishing;
     }
 
     @Override

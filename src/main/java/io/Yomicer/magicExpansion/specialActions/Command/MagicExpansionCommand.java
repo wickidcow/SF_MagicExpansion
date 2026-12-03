@@ -15,6 +15,7 @@ public class MagicExpansionCommand implements CommandExecutor {
         if (args.length == 0) {
             sender.sendMessage("§a/magicexpansion reload slimefun §f- Reload the Slimefun item cache");
             sender.sendMessage("§a/magicexpansion fishing §f- Show fishing compatibility status");
+            sender.sendMessage("§a/magicexpansion fishing alternate <on|off> §f- Toggle alternate Water Cloud fishing");
             sender.sendMessage("§a/magicexpansion reload fishing §f- Reload fishing compatibility settings");
             sender.sendMessage("§a/magicexpansion blackmarket status §f- Read-only Black Market safety diagnostics");
             return true;
@@ -36,7 +37,15 @@ public class MagicExpansionCommand implements CommandExecutor {
                 }
                 break;
             case "fishing":
+                if (args.length == 3 && args[1].equalsIgnoreCase("alternate")
+                        && (args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
+                    MagicExpansion.getInstance().getAlternateFishing().setEnabled(args[2].equalsIgnoreCase("on"));
+                } else if (args.length != 1) {
+                    sender.sendMessage("§cUsage: /magicexpansion fishing [alternate <on|off>]");
+                    break;
+                }
                 sender.sendMessage("§a" + MagicExpansion.getInstance().getFishingCompatibility().getStatus());
+                sender.sendMessage("§a" + MagicExpansion.getInstance().getAlternateFishing().getStatus());
                 break;
             case "reload":
                 if (args.length == 2 && args[1].equalsIgnoreCase("slimefun")) {
@@ -46,7 +55,9 @@ public class MagicExpansionCommand implements CommandExecutor {
                     MagicExpansion plugin = MagicExpansion.getInstance();
                     plugin.reloadConfig();
                     plugin.getFishingCompatibility().reload();
+                    plugin.getAlternateFishing().reload();
                     sender.sendMessage("§a" + plugin.getFishingCompatibility().getStatus());
+                    sender.sendMessage("§a" + plugin.getAlternateFishing().getStatus());
                 } else {
                     sender.sendMessage("§cUsage: /magicexpansion reload <slimefun|fishing>");
                 }

@@ -1,0 +1,109 @@
+name: Connected Water Cloud alternate fishing
+
+on:
+  push:
+    branches: ['master', 'feat/watercloud-*']
+  pull_request:
+    paths: ['src/**', 'pom.xml', 'scripts/native_watercloud_adapter.py', 'tests/runtime/WaterCloudAlternateProbe.java', 'tests/runtime/watercloud_client.cjs', 'tests/runtime/watercloud_nbt.py', 'tests/runtime/watercloud-client/**', '.github/workflows/native-alternate-fishing.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watercloud-native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  connected-fishing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {minecraft: '1.21.11', build: 132, java: '21', wire: '1.21.11'}
+          - {minecraft: '26.3', build: 235, java: '25', wire: '26.1'}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build exact baseline candidate and permanent tests
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+          git rev-parse HEAD > audit/source-commit.txt
+          bash scripts/install_slimefun_api.sh > audit/build.log 2>&1
+          mvn -B -ntp clean verify dependency:build-classpath -Dmdep.outputFile=target/native-classpath.txt >> audit/build.log 2>&1 || { tail -n 100 audit/build.log; exit 1; }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tests/runtime/watercloud-client/package-lock.json
+      - name: Install reviewed offline wire client
+        working-directory: tests/runtime/watercloud-client
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Acquire exact published v83 core and checksum-verified Paper
+        env:
+          PAPER_VERSION: ${{ matrix.minecraft }}
+          PAPER_BUILD: ${{ matrix.build }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 'https://github.com/wickidcow/Slimefun-Legacy/releases/download/v4.1.83/Slimefun-Legacy4.1.83.jar' -o audit/Slimefun-Legacy4.1.83.jar
+          echo '1be90c31dd69f42c3508e81b5575d38c57cdc12a9aa03923cf4d6774d1dc5f73  audit/Slimefun-Legacy4.1.83.jar' | sha256sum -c -
+          curl -fL --retry 3 -A 'MagicExpansion-WaterCloud-native (https://github.com/wickidcow/SF_MagicExpansion)' "https://fill.papermc.io/v3/projects/paper/versions/${PAPER_VERSION}/builds/${PAPER_BUILD}" -o audit/paper-metadata.json
+          URL=$(jq -er '.downloads["server:default"].url' audit/paper-metadata.json)
+          HASH=$(jq -er '.downloads["server:default"].checksums.sha256' audit/paper-metadata.json)
+          [[ "$URL" == https://* && "$HASH" =~ ^[0-9a-f]{64}$ ]]
+          curl -fL --retry 3 "$URL" -o audit/paper.jar
+          echo "$HASH  audit/paper.jar" | sha256sum -c -
+          echo "NATIVE_SERVER_SHA=$HASH" >> "$GITHUB_ENV"
+      - name: Acquire pinned test-only 26.1-to-26.3 protocol bridge
+        if: matrix.minecraft == '26.3'
+        run: |
+          set -euo pipefail
+          mkdir -p audit/bridge
+          curl -fL --retry 3 'https://github.com/ViaVersion/ViaVersion/releases/download/5.12.3/ViaVersion-5.12.3.jar' -o audit/bridge/ViaVersion-5.12.3.jar
+          curl -fL --retry 3 'https://github.com/ViaVersion/ViaBackwards/releases/download/5.12.3/ViaBackwards-5.12.3.jar' -o audit/bridge/ViaBackwards-5.12.3.jar
+          echo 'f7ee2e4f5bc9fd3fa93f4f5ae7e8a2292eb8adf8a0fbdbffbf880833bb4d7259  audit/bridge/ViaVersion-5.12.3.jar' | sha256sum -c -
+          echo '181f3aadbd172ddc1819e2114d0c2aeccc640f2f1adf6d92144bfbedf1a96e83  audit/bridge/ViaBackwards-5.12.3.jar' | sha256sum -c -
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Prove real non-OP casts, protection vetoes, exact items and restart
+        env:
+          WIRE_VERSION: ${{ matrix.wire }}
+        run: |
+          set -euo pipefail
+          CANDIDATES=(target/SF_MagicExpansion*.jar)
+          test "${#CANDIDATES[@]}" -eq 1
+          BRIDGE_ARGS=()
+          if [ "$WIRE_VERSION" = 26.1 ]; then BRIDGE_ARGS=(--bridge-dir audit/bridge); fi
+          python3 scripts/native_watercloud_adapter.py \
+            --core audit/Slimefun-Legacy4.1.83.jar \
+            --addon "${CANDIDATES[0]}" \
+            --server audit/paper.jar --server-sha256 "$NATIVE_SERVER_SHA" \
+            --classpath target/native-classpath.txt \
+            --client-dependencies tests/runtime/watercloud-client \
+            --wire-version "$WIRE_VERSION" "${BRIDGE_ARGS[@]}" --work audit/native-watercloud
+      - name: Retain exact native receipts and failure logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: connected-watercloud-${{ matrix.minecraft }}
+          path: |
+            audit/build.log
+            audit/source-commit.txt
+            audit/paper-metadata.json
+            audit/native-watercloud/*.json
+            audit/native-watercloud/*.log
+            audit/native-watercloud/evidence/
+            target/surefire-reports/TEST-*.xml
+          if-no-files-found: error

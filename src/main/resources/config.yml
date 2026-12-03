@@ -58,6 +58,11 @@ Fish:
     # Add other exact plugin names here (from /plugins, not the JAR filename).
     additional-plugins: []
   WaterCloud:
+    # Optional waiting/light-bite/full-bite fishing with aim and charge feedback.
+    # OFF for both existing and new installs. Requires a supported lure on cast;
+    # unbaited rods retain vanilla fishing. AUTO/COMPATIBILITY always take precedence.
+    # Uses the action bar and never changes the player's XP bar or level.
+    alternate-enabled: false
     # Experimental upstream classic fishing bonus. OFF until operators opt in.
     # When enabled, advanced Water Cloud rods shorten the maximum time until
     # a fish bites by 60 ticks every two rod levels (up to 240 ticks at level 8).
