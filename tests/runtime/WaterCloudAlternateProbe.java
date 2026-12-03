@@ -425,12 +425,12 @@ public final class WaterCloudAlternateProbe extends JavaPlugin implements Listen
         Map<Integer, Object> records = new HashMap<>();
         for (int i = 0; i < before.length; i++) {
             require(nativeTag(before[i]).equals(nativeTag(after[i])), "Reload changed complete typed item data in slot " + i);
-            if (!Arrays.equals(before[i], after[i])) records.put(i, Map.of(
+            records.put(i, Map.of(
                     "before", Base64.getEncoder().encodeToString(before[i]),
                     "after", Base64.getEncoder().encodeToString(after[i]),
                     "fullTypedNBTEqual", true));
         }
-        Files.writeString(evidence.resolve("reload-native-bytes-" + scenario + ".json"), gson.toJson(records));
+        Files.writeString(evidence.resolve("reload-native-bytes-" + scenario + "-" + lastSequence + ".json"), gson.toJson(records));
         require(player.getLevel() == beforeLevel && player.getExp() == beforeExp
                 && player.getTotalExperience() == beforeTotal, "Reload changed player XP bar/level/total");
     }
@@ -532,7 +532,7 @@ public final class WaterCloudAlternateProbe extends JavaPlugin implements Listen
         Map<String, Integer> expected = new HashMap<>();
         saved.forEach((key, value) -> expected.put(key, value.intValue()));
         require(nativeCounts(drops).equals(nativeCounts(expected)), "Separate JVM restart changed complete typed world reward quantities/data");
-        Files.writeString(evidence.resolve("restart-world-native-bytes.json"), gson.toJson(Map.of("before", expected, "after", drops)));
+        Files.writeString(evidence.resolve("restart-world-native-bytes-" + lastSequence + ".json"), gson.toJson(Map.of("before", expected, "after", drops)));
     }
 
     private static Map<Object, Integer> nativeCounts(Map<String, Integer> serialized) throws Exception {

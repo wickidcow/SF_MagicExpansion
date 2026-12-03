@@ -8,9 +8,12 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests/runtime'))
+from watercloud_nbt import negative_controls, verify_reload_receipts
 CORE_SHA = '1be90c31dd69f42c3508e81b5575d38c57cdc12a9aa03923cf4d6774d1dc5f73'
 
 
@@ -29,6 +32,7 @@ def run():
     parser.add_argument('--wire-version', choices=('1.21.11', '26.1'), required=True)
     parser.add_argument('--work', required=True, type=Path)
     args = parser.parse_args()
+    negative_controls()
     assert sha(args.core) == CORE_SHA, 'The exact published v83 core is required'
     assert sha(args.server) == args.server_sha256
     args.work.mkdir(parents=True, exist_ok=False)
@@ -229,9 +233,11 @@ def run():
             (work / 'receipts.json').write_text(json.dumps(all_receipts, indent=2) + '\n')
     assert native_pids[0] != native_pids[1], 'Restart must use a separate JVM'
     assert all(sha(server / path) == digest for path, digest in inputs.items())
+    comparison = verify_reload_receipts(evidence)
     (work / 'RESULT.json').write_text(json.dumps({'result': 'PASS', 'jvms': native_pids,
         'core_sha256': CORE_SHA, 'addon_sha256': sha(args.addon), 'server_sha256': args.server_sha256,
-        'wire_version': args.wire_version, 'receipts': len(all_receipts)}, indent=2) + '\n')
+        'wire_version': args.wire_version, 'receipts': len(all_receipts),
+        'independent_native_data_comparison': comparison}, indent=2) + '\n')
     print('WATER_CLOUD_CONNECTED_NATIVE_PASS', work, flush=True)
 
 
