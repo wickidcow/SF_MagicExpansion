@@ -2,9 +2,9 @@ name: Connected Water Cloud alternate fishing
 
 on:
   push:
-    branches: ['master', 'feat/watercloud-*']
+    branches: ['master', 'feat/watercloud-*', 'fix/interaction-robot-*']
   pull_request:
-    paths: ['src/**', 'pom.xml', 'scripts/native_watercloud_adapter.py', 'tests/runtime/WaterCloudAlternateProbe.java', 'tests/runtime/watercloud_client.cjs', 'tests/runtime/watercloud_nbt.py', 'tests/runtime/watercloud-client/**', '.github/workflows/native-alternate-fishing.yml']
+    paths: ['src/**', 'pom.xml', 'scripts/native_watercloud_adapter.py', 'scripts/native_rightclick_robot.py', 'tests/runtime/RightClickRobotProbe.java', 'tests/runtime/WaterCloudAlternateProbe.java', 'tests/runtime/watercloud_client.cjs', 'tests/runtime/watercloud_nbt.py', 'tests/runtime/watercloud-client/**', '.github/workflows/native-alternate-fishing.yml']
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,36 @@ jobs:
             --classpath target/native-classpath.txt \
             --client-dependencies tests/runtime/watercloud-client \
             --wire-version "$WIRE_VERSION" "${BRIDGE_ARGS[@]}" --work audit/native-watercloud
+      - name: Reproduce immutable 1.1.23 robot admission boundary
+        env:
+          WIRE_VERSION: ${{ matrix.wire }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 'https://github.com/wickidcow/SF_MagicExpansion/releases/download/v1.1.23/SF_MagicExpansion1.1.23.jar' -o audit/robot-baseline.jar
+          echo '5341b88dd51041dc279a5c69fcd3e5dab084e11f069e46254451ea4864bdea52  audit/robot-baseline.jar' | sha256sum -c -
+          BRIDGE_ARGS=()
+          if [ "$WIRE_VERSION" = 26.1 ]; then BRIDGE_ARGS=(--bridge-dir audit/bridge); fi
+          python3 scripts/native_rightclick_robot.py \
+            --core audit/Slimefun-Legacy4.1.83.jar --addon audit/robot-baseline.jar \
+            --server audit/paper.jar --server-sha256 "$NATIVE_SERVER_SHA" \
+            --classpath target/native-classpath.txt --client-dependencies tests/runtime/watercloud-client \
+            --wire-version "$WIRE_VERSION" "${BRIDGE_ARGS[@]}" --work audit/native-robot-baseline \
+            --runtime-cache-template audit/native-watercloud/server --diagnose-core-error
+      - name: Prove protected robot admission and exact player items
+        env:
+          WIRE_VERSION: ${{ matrix.wire }}
+        run: |
+          set -euo pipefail
+          CANDIDATES=(target/SF_MagicExpansion*.jar)
+          test "${#CANDIDATES[@]}" -eq 1
+          BRIDGE_ARGS=()
+          if [ "$WIRE_VERSION" = 26.1 ]; then BRIDGE_ARGS=(--bridge-dir audit/bridge); fi
+          python3 scripts/native_rightclick_robot.py \
+            --core audit/Slimefun-Legacy4.1.83.jar --addon "${CANDIDATES[0]}" \
+            --server audit/paper.jar --server-sha256 "$NATIVE_SERVER_SHA" \
+            --classpath target/native-classpath.txt --client-dependencies tests/runtime/watercloud-client \
+            --wire-version "$WIRE_VERSION" "${BRIDGE_ARGS[@]}" --work audit/native-robot-candidate \
+            --runtime-cache-template audit/native-watercloud/server --corrected
       - name: Retain exact native receipts and failure logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -105,5 +135,8 @@ jobs:
             audit/native-watercloud/*.json
             audit/native-watercloud/*.log
             audit/native-watercloud/evidence/
+            audit/native-robot-*/*.json
+            audit/native-robot-*/*.log
+            audit/native-robot-*/evidence/
             target/surefire-reports/TEST-*.xml
           if-no-files-found: error
