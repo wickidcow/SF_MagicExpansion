@@ -64,6 +64,15 @@ jobs:
           curl -fL --retry 3 "$URL" -o audit/paper.jar
           echo "$HASH  audit/paper.jar" | sha256sum -c -
           echo "NATIVE_SERVER_SHA=$HASH" >> "$GITHUB_ENV"
+      - name: Acquire pinned test-only 26.1-to-26.3 protocol bridge
+        if: matrix.minecraft == '26.3'
+        run: |
+          set -euo pipefail
+          mkdir -p audit/bridge
+          curl -fL --retry 3 'https://github.com/ViaVersion/ViaVersion/releases/download/5.12.3/ViaVersion-5.12.3.jar' -o audit/bridge/ViaVersion-5.12.3.jar
+          curl -fL --retry 3 'https://github.com/ViaVersion/ViaBackwards/releases/download/5.12.3/ViaBackwards-5.12.3.jar' -o audit/bridge/ViaBackwards-5.12.3.jar
+          echo 'f7ee2e4f5bc9fd3fa93f4f5ae7e8a2292eb8adf8a0fbdbffbf880833bb4d7259  audit/bridge/ViaVersion-5.12.3.jar' | sha256sum -c -
+          echo '181f3aadbd172ddc1819e2114d0c2aeccc640f2f1adf6d92144bfbedf1a96e83  audit/bridge/ViaBackwards-5.12.3.jar' | sha256sum -c -
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -75,13 +84,15 @@ jobs:
           set -euo pipefail
           CANDIDATES=(target/SF_MagicExpansion*.jar)
           test "${#CANDIDATES[@]}" -eq 1
+          BRIDGE_ARGS=()
+          if [ "$WIRE_VERSION" = 26.1 ]; then BRIDGE_ARGS=(--bridge-dir audit/bridge); fi
           python3 scripts/native_watercloud_adapter.py \
             --core audit/Slimefun-Legacy4.1.83.jar \
             --addon "${CANDIDATES[0]}" \
             --server audit/paper.jar --server-sha256 "$NATIVE_SERVER_SHA" \
             --classpath target/native-classpath.txt \
             --client-dependencies tests/runtime/watercloud-client \
-            --wire-version "$WIRE_VERSION" --work audit/native-watercloud
+            --wire-version "$WIRE_VERSION" "${BRIDGE_ARGS[@]}" --work audit/native-watercloud
       - name: Retain exact native receipts and failure logs
         if: always()
         uses: actions/upload-artifact@v7
