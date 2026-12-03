@@ -61,6 +61,42 @@ class FishingCompatibilityTest {
         assertEquals(1, waterCloudCatches.get());
     }
 
+    @Test
+    void alternateRoutingCanOwnAReelWithoutAlsoRunningClassicRewards() {
+        start();
+        AtomicInteger alternate = new AtomicInteger();
+        compatibility.setAlternateHandler(event -> {
+            alternate.incrementAndGet();
+            return true;
+        });
+        server.getPluginManager().callEvent(catchEvent());
+        assertEquals(1, alternate.get());
+        assertEquals(0, regularCatches.get());
+        assertEquals(0, waterCloudCatches.get());
+    }
+
+    @Test
+    void alternateCleanupSeesCancellationAndCompatibilityYieldWhileClassicStaysUntouched() {
+        start();
+        AtomicInteger cleanup = new AtomicInteger();
+        compatibility.setAlternateHandler(event -> {
+            assertTrue(event.isCancelled() || !compatibility.handlesCatches());
+            cleanup.incrementAndGet();
+            return false;
+        });
+        PlayerFishEvent cancelled = catchEvent();
+        cancelled.setCancelled(true);
+        server.getPluginManager().callEvent(cancelled);
+        owner.getConfig().set("Fish.Compatibility.mode", "COMPATIBILITY");
+        compatibility.reload();
+        PlayerFishEvent untouched = catchEvent();
+        server.getPluginManager().callEvent(untouched);
+        assertEquals(2, cleanup.get());
+        assertFalse(untouched.isCancelled());
+        assertEquals(0, regularCatches.get());
+        assertEquals(0, waterCloudCatches.get());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"PyroFishing", "PyroFishingPro", "BetterFish", "BetterFishing",
             "EvenMoreFish", "CustomFishing", "UltimateFishing", "pYrOfIsHiNgPrO"})

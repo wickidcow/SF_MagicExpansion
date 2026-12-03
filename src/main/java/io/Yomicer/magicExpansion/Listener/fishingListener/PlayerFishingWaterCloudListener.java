@@ -20,6 +20,7 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import io.Yomicer.magicExpansion.utils.compat.ItemStackHelper;
 import org.bukkit.Color;
+import org.bukkit.Bukkit;
 import org.bukkit.FireworkEffect;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -35,9 +36,12 @@ import org.bukkit.inventory.meta.FireworkMeta;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 
 /**
  * Dedicated fishing listener for the Water Cloud rod series
@@ -204,7 +208,12 @@ public class PlayerFishingWaterCloudListener {
             player.sendMessage("§b✦ Water Cloud proficiency doubled your catch.");
         }
 
-        // 8. Route tagged catches to the special event; otherwise use normal handling.
+        completeFeedback(player, rod, fishingRod, activeLure, drop);
+    }
+
+    private void completeFeedback(Player player, ItemStack rod, FishingRodWaterCloud fishingRod,
+                                  Lure activeLure, ItemStack drop) {
+        // Route tagged catches to the existing special event and award item XP.
         ItemStack specialCatch = getSpecialCatchForLure(activeLure);
         boolean special = specialCatch != null && SlimefunUtils.isItemSimilar(drop, specialCatch, true);
 
@@ -228,6 +237,80 @@ public class PlayerFishingWaterCloudListener {
             triggerSpecialEvent(player, drop);
         } else {
             handleNormalCatch(player, drop);
+        }
+    }
+
+    /** Unbaited casts keep the existing vanilla/classic behavior. */
+    boolean hasSupportedBait(Player player) {
+        if (!(SlimefunItem.getByItem(player.getInventory().getItemInMainHand())
+                instanceof FishingRodWaterCloud fishingRod)) return false;
+        String bagKey = BaitBagMenu.peekFromBag(player, fishingRod.getLootTable().keySet());
+        return bagKey != null || getActiveLure(player, fishingRod) != null;
+    }
+
+    /**
+     * Complete one claimed alternate catch on the shared player/hook owner.
+     * Stage exact, uncollectable drops before the existing bait transaction.
+     * Cancelled/altered spawns and stale casts retain all bait and rod XP.
+     */
+    boolean payAlternateCatch(Player player, Location point, boolean fullCharge,
+                              BooleanSupplier admitted, DoubleSupplier random) {
+        if (!Bukkit.isOwnedByCurrentRegion(player) || !Bukkit.isOwnedByCurrentRegion(point)
+                || !admitted.getAsBoolean()) return false;
+        ItemStack rod = player.getInventory().getItemInMainHand();
+        if (!(SlimefunItem.getByItem(rod) instanceof FishingRodWaterCloud fishingRod)) return false;
+        String bagKey = BaitBagMenu.peekFromBag(player, fishingRod.getLootTable().keySet());
+        Lure lure = bagKey == null ? getActiveLure(player, fishingRod)
+                : SHUIYUNJIAN_LURES.stream().filter(candidate -> bagKey.equals(candidate.getKey()))
+                        .findFirst().orElse(null);
+        if (lure == null) return false;
+        int level = WaterCloudRodProficiency.getLevel(rod);
+        ItemStack drop = fullCharge && random.getAsDouble() < 0.10 + WaterCloudRodEffects.getNewRareBonus(level)
+                ? getSpecialCatchForLure(lure) : getCaughtDrop(player, fishingRod, lure, false);
+        boolean doubled = random.getAsDouble() < WaterCloudRodEffects.getNewDoubleCatchChance(level);
+        List<ItemStack> payouts = WaterCloudPayouts.copies(drop, doubled);
+        if (payouts.isEmpty()) return false;
+        List<Item> staged = new ArrayList<>();
+        boolean committed = false;
+        try {
+            for (ItemStack payout : payouts) {
+                Item item = point.getWorld().dropItem(point, payout.clone(), pending -> {
+                    staged.add(pending);
+                    pending.setPickupDelay(Integer.MAX_VALUE);
+                });
+                if (!staged.contains(item) || !Bukkit.isOwnedByCurrentRegion(item)
+                        || !item.isValid() || item.isDead() || !payout.equals(item.getItemStack())) return false;
+            }
+            if (!admitted.getAsBoolean()) return false;
+            for (int i = 0; i < staged.size(); i++) {
+                Item item = staged.get(i);
+                if (!Bukkit.isOwnedByCurrentRegion(item) || !item.isValid() || item.isDead()
+                        || !payouts.get(i).equals(item.getItemStack())) return false;
+            }
+            WaterCloudBaitPayment.Source payment = WaterCloudBaitPayment.charge(bagKey != null,
+                    () -> BaitBagMenu.consumeFromBagByKey(player, bagKey), () -> consumeLure(player, lure));
+            if (payment == WaterCloudBaitPayment.Source.NONE) return false;
+            committed = true;
+            for (Item item : staged) {
+                item.setVelocity(WaterCloudPayoutVelocity.towardsAngler(player.getLocation(), point));
+                item.setGlowing(true);
+                item.setPickupDelay(0);
+            }
+            if (payment == WaterCloudBaitPayment.Source.BAG) {
+                player.sendMessage("§bOne Water Cloud lure was used from your bait bag.");
+            }
+            if (doubled) player.sendMessage("§b✦ Water Cloud proficiency doubled your catch.");
+            completeFeedback(player, rod, fishingRod, lure, drop);
+            return true;
+        } finally {
+            if (!committed) {
+                for (Item item : staged) {
+                    if (Bukkit.isOwnedByCurrentRegion(item)) item.remove();
+                    else if (MagicExpansion.getInstance().isEnabled()) {
+                        item.getScheduler().run(MagicExpansion.getInstance(), task -> item.remove(), null);
+                    }
+                }
+            }
         }
     }
 
@@ -258,13 +341,18 @@ public class PlayerFishingWaterCloudListener {
      * Select this catch using the existing weighted loot logic.
      */
     private ItemStack getCaughtDrop(Player player, FishingRodWaterCloud fishingRod, Lure activeLure) {
+        return getCaughtDrop(player, fishingRod, activeLure, true);
+    }
+
+    private ItemStack getCaughtDrop(Player player, FishingRodWaterCloud fishingRod, Lure activeLure,
+                                   boolean classic) {
         List<WeightedItem> pool = fishingRod.getLootPoolForLure(activeLure);
         if (pool == null) {
             pool = getDefaultLootPool();
         }
         // The classic junk reduction is opt-in and applies ONLY to three
         // advanced Water Cloud rods after the fishing coexistence gate.
-        if (MagicExpansion.getInstance().getConfig().getBoolean(
+        if (classic && MagicExpansion.getInstance().getConfig().getBoolean(
                     WaterCloudClassicJunkReduction.ENABLED_PATH, false)
                 && WaterCloudRodProficiency.supportsRodId(fishingRod.getId())) {
             int level = WaterCloudRodProficiency.getLevel(

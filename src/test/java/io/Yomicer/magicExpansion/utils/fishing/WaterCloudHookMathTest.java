@@ -8,6 +8,19 @@ import org.junit.jupiter.api.Test;
 class WaterCloudHookMathTest {
 
     @Test
+    void horizontalAimMatchesMinecraftYawIncludingWrappedAngles() {
+        assertEquals(0, WaterCloudHookMath.aimErrorDegrees(0, 10, 0), 0.00001);
+        assertEquals(0, WaterCloudHookMath.aimErrorDegrees(10, 0, -90), 0.00001);
+        assertEquals(0, WaterCloudHookMath.aimErrorDegrees(-10, 0, 90), 0.00001);
+        assertEquals(0, WaterCloudHookMath.aimErrorDegrees(0, -10, 180), 0.00001);
+        assertEquals(-15, WaterCloudHookMath.aimErrorDegrees(0, 10, 735), 0.00001);
+        assertEquals(15, WaterCloudHookMath.aimErrorDegrees(0, 10, -735), 0.00001);
+        assertTrue(Double.isNaN(WaterCloudHookMath.aimErrorDegrees(0, 0, 0)));
+        assertTrue(Double.isNaN(WaterCloudHookMath.aimErrorDegrees(Double.NaN, 10, 0)));
+        assertTrue(Double.isNaN(WaterCloudHookMath.aimErrorDegrees(0, 10, Float.POSITIVE_INFINITY)));
+    }
+
+    @Test
     void waitingBiteChanceMatchesTheUpstreamLevelBonuses() {
         assertEquals(WaterCloudHookMath.Stage.LIGHT_BITE,
                 WaterCloudHookMath.advance(WaterCloudHookMath.Stage.WAITING, 1, 1, 0.0999).stage());

@@ -8,12 +8,12 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Unregistered phase-two lifecycle gate for optional Water Cloud fishing.
+ * One-shot lifecycle gate for optional Water Cloud fishing.
  * Keeps only immutable UUIDs, timestamps and generations: no Player, FishHook,
  * World, Location, Bukkit scheduler, inventory or XP-bar references.
  *
  * Short synchronized operations serialize cast, reel, quit and shutdown. All
- * future Bukkit interactions belong to the caller's owning entity/region.
+ * Bukkit interactions belong to the caller's owning entity/region.
  */
 public final class WaterCloudHookSessions {
 

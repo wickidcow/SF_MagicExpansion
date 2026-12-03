@@ -1,5 +1,7 @@
 # Water Cloud alternate fishing — phase 1: deterministic rules only
 
+Historical preparation record: the default-OFF gameplay adapter now uses these helpers. See [the current operator, ownership and validation notes](../watercloud-alternate-fishing.md). The descriptions below record what the earlier preparatory changes did; they are not a claim that the current adapter is inactive or that whole-addon Folia acceptance is complete.
+
 This is **preparatory, non-active code** for [MagicExpansion issue #30](https://github.com/wickidcow/SF_MagicExpansion/issues/30). It does not add an alternate fishing mode, register listeners, place an item, change saved data, rewrite a recipe or alter existing catch payouts.
 
 ## Upstream parity retained
