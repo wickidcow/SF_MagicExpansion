@@ -143,7 +143,8 @@ def negative_controls():
     return {'typed_mutations_rejected': len(mutations), 'malformed_inputs_rejected': len(malformed) + 2}
 
 
-def verify_reload_receipts(evidence):
+def verify_reload_receipts(evidence, expected_slots):
+    assert expected_slots == 43, 'Both reviewed native runtimes require the complete 43-slot layout'
     controls = negative_controls()
     def unique_fields(pairs):
         result = {}
@@ -160,7 +161,7 @@ def verify_reload_receipts(evidence):
     reordered = 0
     for path in inventory:
         data = json.loads(path.read_text(), object_pairs_hook=unique_fields)
-        assert set(data) == {str(slot) for slot in range(41)}, 'Require every native player storage/equipment slot'
+        assert set(data) == {str(slot) for slot in range(expected_slots)}, 'Require every native player storage/equipment slot'
         for record in data.values():
             assert native_item(record['before']) == native_item(record['after']), path
             records += 1
@@ -177,4 +178,4 @@ def verify_reload_receipts(evidence):
             return result
         assert counts(data['before']) == counts(data['after']), path
     return {**controls, 'inventory_slots_verified': records, 'compound_order_changed': reordered,
-            'world_ledgers_verified': len(worlds)}
+            'native_inventory_size': expected_slots, 'world_ledgers_verified': len(worlds)}

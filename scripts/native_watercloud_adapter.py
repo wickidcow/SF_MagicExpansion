@@ -253,7 +253,10 @@ def run():
             (work / 'receipts.json').write_text(json.dumps(all_receipts, indent=2) + '\n')
     assert native_pids[0] != native_pids[1], 'Restart must use a separate JVM'
     assert all(sha(server / path) == digest for path, digest in inputs.items())
-    comparison = verify_reload_receipts(evidence)
+    # Both pinned native runtimes expose 43 inventory/equipment slots. Require
+    # every slot, including the two beyond the historical 41-slot layout,
+    # rather than silently comparing only an older prefix.
+    comparison = verify_reload_receipts(evidence, 43)
     (work / 'RESULT.json').write_text(json.dumps({'result': 'PASS', 'jvms': native_pids,
         'core_sha256': CORE_SHA, 'addon_sha256': sha(args.addon), 'server_sha256': args.server_sha256,
         'wire_version': args.wire_version, 'receipts': len(all_receipts),
