@@ -3,6 +3,10 @@ package io.Yomicer.magicExpansion.utils;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.enchantments.Enchantment;
@@ -86,6 +90,38 @@ class WaterCloudRodProficiencyTest {
         assertEquals(1, rod.getItemMeta().getLore().stream()
                 .filter(s -> s.contains("Water Cloud Proficiency:")).count(),
                 "Repeated catches must update, never accumulate, proficiency lore");
+    }
+
+    @Test
+    void preservesRichComponentsWhileRemovingStaleEnglishAndChineseProficiencyLines() {
+        ItemStack rod = new ItemStack(Material.FISHING_ROD);
+        var meta = rod.getItemMeta();
+        Component first = Component.text("Historical")
+                .hoverEvent(HoverEvent.showText(Component.text("Tooltip")))
+                .clickEvent(ClickEvent.suggestCommand("/help"))
+                .insertion("historical-insertion");
+        Component last = Component.text("Other").append(Component.text(" lore"));
+        meta.lore(List.of(first, Component.text("Water Cloud Proficiency: old"),
+                last, Component.text("旧熟练度")));
+        rod.setItemMeta(meta);
+        List<Component> before = List.copyOf(rod.getItemMeta().lore());
+        assertEquals(first, before.get(0), "Fixture must retain rich components before the award");
+
+        assertEquals(new WaterCloudRodProficiency.Progress(1, 5),
+                WaterCloudRodProficiency.award(rod, WaterCloudRodProficiency.XP_SPECIAL));
+        List<Component> after = rod.getItemMeta().lore();
+        assertEquals(3, after.size());
+        assertEquals(before.get(0), after.get(0));
+        assertEquals(before.get(2), after.get(1));
+        assertTrue(PlainTextComponentSerializer.plainText().serialize(after.get(2))
+                .contains("Water Cloud Proficiency: First Ripple (5/300)"));
+
+        WaterCloudRodProficiency.award(rod, WaterCloudRodProficiency.XP_COMMON);
+        List<Component> repeated = rod.getItemMeta().lore();
+        assertEquals(3, repeated.size());
+        assertEquals(after.subList(0, 2), repeated.subList(0, 2));
+        assertTrue(PlainTextComponentSerializer.plainText().serialize(repeated.get(2))
+                .contains("(6/300)"));
     }
 
     @Test

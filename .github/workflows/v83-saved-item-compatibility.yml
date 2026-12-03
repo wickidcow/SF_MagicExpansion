@@ -1,0 +1,232 @@
+name: MagicExpansion v83 saved-item compatibility
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'pom.xml'
+      - 'tests/runtime/ItemCatalogProbe.java'
+      - '.github/workflows/v83-saved-item-compatibility.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: magicexpansion-v83-saved-item-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  item-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11'}
+          - {software: paper, minecraft: '26.2', java: '25', lane: 'paper-26.2'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3'}
+          - {software: purpur, minecraft: '26.3', java: '25', lane: 'purpur-26.3'}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 07999236e2a66a55fb4fb510c869afc3f19194b4
+          path: legacy-validation
+          persist-credentials: false
+
+      - name: Verify fresh six-row Mining Robot menu audit is wired
+        run: python3 scripts/verify_native_miner_menu_probe.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Build exact MagicExpansion source and audit plugin
+        run: |
+          set -euo pipefail
+          mkdir -p audit/classes/item-catalog
+          git rev-parse HEAD > audit/source-commit.txt
+          bash scripts/install_slimefun_api.sh > audit/build.log 2>&1
+          mvn -B -ntp clean verify >> audit/build.log 2>&1 || { tail -n 120 audit/build.log; exit 1; }
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt >> audit/build.log 2>&1
+          CANDIDATE="$(find target -maxdepth 1 -type f -name 'SF_MagicExpansion*.jar' -print -quit)"
+          test -s "$CANDIDATE"
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/item-catalog tests/runtime/ItemCatalogProbe.java
+          printf "name: MagicExpansionItemCatalogProbe\nmain: audit.ItemCatalogProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/item-catalog/plugin.yml
+          jar --create --file audit/ItemCatalogProbe.jar -C audit/classes/item-catalog .
+
+      - name: Build disposable full 45-addon bundle with exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit/release
+          gh api repos/wickidcow/Slimefun-Legacy/releases/tags/v4.1.83 > audit/release.json
+          gh release download v4.1.83 --repo wickidcow/Slimefun-Legacy \
+            --pattern 'Slimefun-Legacy4.1.83.jar' \
+            --pattern 'SF_Addons_1.21.11-26.3.zip' \
+            --dir audit/release
+          python3 - <<'PY'
+          import hashlib, json, re, zipfile
+          from pathlib import Path
+
+          release=json.loads(Path('audit/release.json').read_text())
+          assert release['id']==467160991 and release['tag_name']=='v4.1.83'
+          assert not release['draft'] and not release['prerelease']
+          assets={a['name']:a for a in release['assets']}
+          assert assets['Slimefun-Legacy4.1.83.jar']['id']==825095974
+          assert assets['SF_Addons_1.21.11-26.3.zip']['id']==825095969
+          assert assets['Slimefun-Legacy4.1.83.jar']['size']==8930873
+          assert assets['SF_Addons_1.21.11-26.3.zip']['size']==26739424
+          # Pin the actual released 4.1.83 core and r158 bundle, not just
+          # the mutable release asset names. A subsequent upload is not our fixture.
+          identities={
+              'Slimefun-Legacy4.1.83.jar':'1be90c31dd69f42c3508e81b5575d38c57cdc12a9aa03923cf4d6774d1dc5f73',
+              'SF_Addons_1.21.11-26.3.zip':'b6a65dbd382c49fa054284a52b44fc1ab4440b129e6f114bca5db0fe410d56e3',
+          }
+          for name, expected in identities.items():
+              path=Path('audit/release')/name
+              assert path.is_file() and path.stat().st_size==assets[name]['size']
+              digest='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()
+              assert digest=='sha256:'+expected, (name,digest,expected)
+              assert assets[name].get('digest')==digest, (name,digest,assets[name].get('digest'))
+
+          candidate=list(Path('target').glob('SF_MagicExpansion*.jar'))
+          assert len(candidate)==1
+          candidate=candidate[0]
+          jar_bytes=candidate.read_bytes()
+          jar_sha=hashlib.sha256(jar_bytes).hexdigest()
+          with zipfile.ZipFile(candidate) as jar:
+              descriptor=jar.read('plugin.yml').decode('utf-8')
+              version=re.search(r'''(?m)^version:\s*['"]?([^'"\s]+)''',descriptor).group(1)
+              assert not any(n.startswith(('audit/','org/junit/','org/mockbukkit/')) for n in jar.namelist())
+
+          original_path=Path('audit/release/SF_Addons_1.21.11-26.3.zip')
+          with zipfile.ZipFile(original_path) as original:
+              members={n:original.read(n) for n in original.namelist()}
+              manifest=json.loads(members['SF_ADDON_MANIFEST.json'])
+              assert type(manifest.get('bundle_revision')) is int and manifest['bundle_revision']==158
+              assert len(manifest['addons'])==45
+              assert len({r['repository'] for r in manifest['addons']})==45
+              assert len({r['jar'] for r in manifest['addons']})==45
+              assert {n for n in members if n.endswith('.jar')}=={r['jar'] for r in manifest['addons']}
+              assert all(hashlib.sha256(members[r['jar']]).hexdigest()==r['sha256']
+                         for r in manifest['addons'])
+              expected_sums=sorted(f"{r['sha256']}  {r['jar']}" for r in manifest['addons'])
+              assert sorted(members['SHA256SUMS.txt'].decode().splitlines())==expected_sums
+              rows=[r for r in manifest['addons'] if r['repository']=='wickidcow/SF_MagicExpansion']
+              assert len(rows)==1
+              assert rows[0]['jar']=='SF_MagicExpansion1.1.21.jar'
+              assert rows[0]['version']=='1.1.21'
+              assert rows[0]['commit']=='c0f24273e2a5a6c59830994aed52fcf776cb024e'
+              assert rows[0]['sha256']=='fc2d5fe0dba370833ba354a1d3e1d79573b78a97a35be04001abf902d30d419e'
+              assert len(members[rows[0]['jar']])==2058407
+              old_jar=rows[0]['jar']
+              old_other={n:members[n] for n in members if n.endswith('.jar') and n!=old_jar}
+              assert len(old_other)==44
+              del members[old_jar]
+              rows[0].update(
+                  jar=candidate.name,
+                  source_jar=candidate.name,
+                  version=version,
+                  sha256=jar_sha,
+                  commit=Path('audit/source-commit.txt').read_text().strip(),
+              )
+              members[candidate.name]=jar_bytes
+              manifest['build_mode']='unpublished-pr-preview'
+              manifest['eligible_for_release']=False
+              manifest['unpublished_addons']=['wickidcow/SF_MagicExpansion']
+              manifest['item_catalog_audit']={
+                  'repository':'wickidcow/SF_MagicExpansion',
+                  'candidate_commit':Path('audit/source-commit.txt').read_text().strip(),
+                  'candidate_sha256':jar_sha,
+                  'publication':'NOT_PUBLISHED',
+              }
+              members['SF_ADDON_MANIFEST.json']=(json.dumps(manifest,indent=2)+'\n').encode()
+              members['SHA256SUMS.txt']=''.join(
+                  f"{hashlib.sha256(members[n]).hexdigest()}  {n}\n"
+                  for n in sorted(members) if n.endswith('.jar')
+              ).encode()
+              members['COMPATIBILITY.txt'] += (
+                  '\nDisposable MagicExpansion item catalog candidate; not a release asset.\n'
+              ).encode()
+          with zipfile.ZipFile('audit/item-audit-bundle.zip','w',zipfile.ZIP_DEFLATED) as out:
+              for n in sorted(members):
+                  info=zipfile.ZipInfo(n,(2026,10,15,0,0,0))
+                  info.compress_type=zipfile.ZIP_DEFLATED
+                  out.writestr(info,members[n])
+          with zipfile.ZipFile('audit/item-audit-bundle.zip') as out:
+              names=[n for n in out.namelist() if n.endswith('.jar')]
+              assert len(names)==45
+              assert candidate.name in names
+              assert all(out.read(n)==blob for n,blob in old_other.items())
+          PY
+          cp audit/release/Slimefun-Legacy4.1.83.jar audit/Slimefun-Legacy4.1.83.jar
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('legacy-validation/scripts/full_stack_runtime_smoke.sh')
+          text=p.read_text()
+          needle='motd=Slimefun Legacy full-stack runtime smoke\n'
+          assert text.count(needle)==1
+          p.write_text(text.replace(needle,needle+'server-ip=127.0.0.1\nserver-port=0\n'))
+          PY
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Boot exact 45-addon candidate twice
+        env:
+          SERVER_SOFTWARE: ${{ matrix.software }}
+          SERVER_MINECRAFT_VERSION: ${{ matrix.minecraft }}
+          SLIMEFUN_SMOKE_VERSION: '4.1.83'
+          PURPUR_SMOKE_BUILD: '2646'
+          SERVER_DOWNLOAD_USER_AGENT: MagicExpansion-Item-Catalog/1.0
+        run: |
+          set -euo pipefail
+          bash legacy-validation/scripts/full_stack_runtime_smoke.sh \
+            audit/Slimefun-Legacy4.1.83.jar \
+            audit/item-audit-bundle.zip \
+            audit/full-stack > audit/runtime-smoke.log 2>&1 || { tail -n 160 audit/runtime-smoke.log; exit 1; }
+          grep -Fq 'runtime smoke: PASS' audit/full-stack/smoke-result.txt
+          test "$(wc -l < audit/full-stack/expected-addons.txt)" = 45
+          test ! -s audit/full-stack/dependency-gated-addons.txt
+
+      - name: Audit every registered MagicExpansion item
+        run: |
+          set -euo pipefail
+          cp audit/ItemCatalogProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > item-catalog.console.log 2>&1
+          test -s item-catalog-result.txt
+          cat item-catalog-result.txt
+          grep -Fxq ITEM_CATALOG_PASS <(head -n 1 item-catalog-result.txt)
+          ! grep -Eq 'ITEM_CATALOG_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' item-catalog.console.log
+
+      - name: Preserve exact v83 candidate evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: magicexpansion-v83-saved-item-${{ matrix.lane }}
+          path: |
+            audit/source-commit.txt
+            audit/release.json
+            audit/build.log
+            audit/runtime-smoke.log
+            audit/item-audit-bundle.zip
+            audit/full-stack/*.log
+            audit/full-stack/*.txt
+            audit/full-stack/item-catalog.tsv
+            target/SF_MagicExpansion*.jar
+            target/surefire-reports/TEST-*.xml
+          if-no-files-found: error
