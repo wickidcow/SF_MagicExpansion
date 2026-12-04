@@ -15,5 +15,17 @@ final class BaitBagAmountMath {
         return new Transfer(safeCurrent + accepted, accepted, offered - accepted);
     }
 
+    /** Plan an external debit without narrowing a historical long balance through an int-only API. */
+    static ExternalTransfer planExternal(long stored, long available, boolean longSetter) {
+        if (stored < 0 || available <= 0) return null;
+        long accepted = Math.min(available, Long.MAX_VALUE - stored);
+        if (accepted <= 0) return null;
+        long remaining = available - accepted;
+        if (!longSetter && (available > Integer.MAX_VALUE || remaining > Integer.MAX_VALUE)) return null;
+        return new ExternalTransfer(stored + accepted, accepted, remaining);
+    }
+
+    record ExternalTransfer(long stored, long accepted, long remaining) {}
+
     record Transfer(long stored, int accepted, int remainder) {}
 }

@@ -7,6 +7,8 @@ import io.Yomicer.magicExpansion.items.tools.VoidTouch;
 import io.Yomicer.magicExpansion.utils.NetworkStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.libraries.dough.protection.Interaction;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.items.CustomItemStack;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -38,6 +40,7 @@ import java.util.WeakHashMap;
 
 import static io.Yomicer.magicExpansion.core.MagicExpansionItems.FISHING_ROD_BETWEEN_WATER_CLOUD_REED;
 import static io.Yomicer.magicExpansion.utils.ColorGradient.getGradientName;
+import static io.Yomicer.magicExpansion.utils.ItemPermissionUtils.hasPermissionRe;
 import static io.Yomicer.magicExpansion.utils.ColorGradient.getGradientNameVer2;
 import static io.Yomicer.magicExpansion.utils.SameItemJudge.itemFromBase64;
 import static io.Yomicer.magicExpansion.utils.SameItemJudge.itemToBase64;
@@ -1055,6 +1058,8 @@ public final class BaitBagMenu {
     }
 
     private static void handleVoidTouchInput(Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack voidTouch) {
+        // The reflective storage API is not region-transactional. Do not invoke it off the Paper main thread.
+        if (!Bukkit.isPrimaryThread() || voidTouch.getAmount() != 1 || !hasPermissionRe(player)) return;
         ItemMeta meta = voidTouch.getItemMeta();
         if (meta == null) return;
         var container = meta.getPersistentDataContainer();
@@ -1070,12 +1075,15 @@ public final class BaitBagMenu {
                 container.get(KEY_X, PersistentDataType.INTEGER),
                 container.get(KEY_Y, PersistentDataType.INTEGER),
                 container.get(KEY_Z, PersistentDataType.INTEGER));
-        SlimefunItem targetSf = StorageCacheUtils.getSlimefunItem(target);
-        if (targetSf == null || !NetworkStorage.isQuantumStorageBlock(targetSf)) {
-            return;
-        }
-
         try {
+            Location playerLocation = player.getLocation();
+            if (!world.equals(playerLocation.getWorld()) || target.distanceSquared(playerLocation) > 250.0 * 250.0
+                    || !world.isChunkLoaded(target.getBlockX() >> 4, target.getBlockZ() >> 4)
+                    || !Slimefun.getProtectionManager().hasPermission(player, target, Interaction.INTERACT_BLOCK)) {
+                return;
+            }
+            SlimefunItem targetSf = StorageCacheUtils.getSlimefunItem(target);
+            if (targetSf == null || !NetworkStorage.isQuantumStorageBlock(targetSf)) return;
             Class<?> cls = Class.forName(QUANTUM_STORAGE_BLOCK_CLASS);
             Object cache = ((Map<?, ?>) cls.getMethod("getCaches").invoke(null)).get(target);
             if (cache == null) {
@@ -1088,17 +1096,29 @@ public final class BaitBagMenu {
             }
             long amount = ((Number) cache.getClass().getMethod("getAmount").invoke(cache)).longValue();
             long bagAmount = getAmount(bag, vBait);
-            long take = Math.min(amount, Long.MAX_VALUE - bagAmount);
-            if (take <= 0) return;
+            java.lang.reflect.Method setter;
+            boolean longSetter;
             try {
-                cache.getClass().getMethod("setAmount", long.class).invoke(cache, amount - take);
+                setter = cache.getClass().getMethod("setAmount", long.class);
+                longSetter = true;
             } catch (NoSuchMethodException e) {
-                cache.getClass().getMethod("setAmount", int.class).invoke(cache, (int) (amount - take));
+                setter = cache.getClass().getMethod("setAmount", int.class);
+                longSetter = false;
             }
-            cls.getMethod("syncBlock", Location.class, cache.getClass()).invoke(null, target, cache);
+            BaitBagAmountMath.ExternalTransfer transfer =
+                    BaitBagAmountMath.planExternal(bagAmount, amount, longSetter);
+            if (transfer == null) return;
+            // Resolve every reflective method before debiting the source.
+            java.lang.reflect.Method sync = cls.getMethod("syncBlock", Location.class, cache.getClass());
+            if (longSetter) {
+                setter.invoke(cache, transfer.remaining());
+            } else {
+                setter.invoke(cache, Math.toIntExact(transfer.remaining()));
+            }
+            sync.invoke(null, target, cache);
 
-            setAmount(bag, vBait, getAmount(bag, vBait) + take);
-            player.setItemOnCursor(null);
+            setAmount(bag, vBait, transfer.stored());
+            // The outer cursor/shift handler owns the physical source slot. Never clear the cursor here.
             player.getInventory().setItem(bagSlot, bag);
             player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
             refreshBaitSlot(menu, bag, vBait);

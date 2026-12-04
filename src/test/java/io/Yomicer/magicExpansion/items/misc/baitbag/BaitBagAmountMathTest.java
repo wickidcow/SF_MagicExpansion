@@ -7,6 +7,33 @@ import org.junit.jupiter.api.Test;
 class BaitBagAmountMathTest {
 
     @Test
+    void externalTransferConservesBothLongBalancesAtCapacity() {
+        var plan = BaitBagAmountMath.planExternal(Long.MAX_VALUE - 1, Long.MAX_VALUE, true);
+        assertNotNull(plan);
+        assertEquals(Long.MAX_VALUE, plan.stored());
+        assertEquals(1L, plan.accepted());
+        assertEquals(Long.MAX_VALUE - 1, plan.remaining());
+    }
+
+    @Test
+    void externalIntSetterRejectsUnrepresentableOriginalBalanceEvenIfRemainderFits() {
+        assertNull(BaitBagAmountMath.planExternal(0, (long) Integer.MAX_VALUE + 1, false));
+        assertNull(BaitBagAmountMath.planExternal(Long.MAX_VALUE - 1, (long) Integer.MAX_VALUE + 3, false));
+        var plan = BaitBagAmountMath.planExternal(Long.MAX_VALUE - 1, Integer.MAX_VALUE, false);
+        assertNotNull(plan);
+        assertEquals(Integer.MAX_VALUE - 1L, plan.remaining());
+        assertEquals(1L, plan.accepted());
+    }
+
+    @Test
+    void externalTransferRejectsMalformedOrFullBalances() {
+        assertNull(BaitBagAmountMath.planExternal(-1, 1, true));
+        assertNull(BaitBagAmountMath.planExternal(0, -1, true));
+        assertNull(BaitBagAmountMath.planExternal(0, 0, true));
+        assertNull(BaitBagAmountMath.planExternal(Long.MAX_VALUE, 1, true));
+    }
+
+    @Test
     void ordinaryDepositIsAcceptedExactly() {
         var result = BaitBagAmountMath.deposit(100L, 64);
         assertEquals(164L, result.stored());
