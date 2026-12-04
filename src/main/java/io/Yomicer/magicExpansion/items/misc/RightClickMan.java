@@ -168,7 +168,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (up) {
                 Location loc1 = block.getLocation().clone().add(0, 1, 0);
                 Block targetBlock1 = loc1.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock1)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock1)) {
                     directions += "Up ";
                 }
             }
@@ -176,7 +176,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (down) {
                 Location loc2 = block.getLocation().clone().add(0, -1, 0);
                 Block targetBlock2 = loc2.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock2)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock2)) {
                     directions += "Down ";
                 }
             }
@@ -184,7 +184,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (east) {
                 Location loc3 = block.getLocation().clone().add(1, 0, 0);
                 Block targetBlock3 = loc3.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock3)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock3)) {
                     directions += "East ";
                 }
             }
@@ -192,7 +192,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (south) {
                 Location loc4 = block.getLocation().clone().add(0, 0, 1);
                 Block targetBlock4 = loc4.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock4)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock4)) {
                     directions += "South ";
                 }
             }
@@ -200,7 +200,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (west) {
                 Location loc5 = block.getLocation().clone().add(-1, 0, 0);
                 Block targetBlock5 = loc5.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock5)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock5)) {
                     directions += "West ";
                 }
             }
@@ -208,7 +208,7 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
             if (north) {
                 Location loc6 = block.getLocation().clone().add(0, 0, -1);
                 Block targetBlock6 = loc6.getBlock();
-                if (simulateRightClick(nearestPlayer, targetBlock6)) {
+                if (simulateRightClick(nearestPlayer, block, menu, targetBlock6)) {
                     directions += "North";
                 }
             }
@@ -235,9 +235,26 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
         }
     }
 
-    private boolean simulateRightClick(Player player, Block target) {
-        if (!Slimefun.getProtectionManager()
-                .hasPermission(player, target.getLocation(), Interaction.INTERACT_BLOCK)) {
+    // The nearest real player is only eligible while still present and within
+    // the original 50-block radius. Recheck before every individual interaction:
+    // a preceding event may teleport the actor, revoke access or replace the robot.
+    private boolean isCurrentRobot(Block source, BlockMenu menu) {
+        return StorageCacheUtils.getMenu(source.getLocation()) == menu
+                && StorageCacheUtils.getSlimefunItem(source.getLocation()) == this;
+    }
+
+    private boolean canActAtSource(Player player, Block source, BlockMenu menu) {
+        return player.isOnline() && player.getWorld().equals(source.getWorld())
+                && player.getLocation().distanceSquared(source.getLocation()) <= 2500
+                && isCurrentRobot(source, menu)
+                && Slimefun.getProtectionManager()
+                        .hasPermission(player, source.getLocation(), Interaction.INTERACT_BLOCK);
+    }
+
+    private boolean simulateRightClick(Player player, Block source, BlockMenu menu, Block target) {
+        if (!canActAtSource(player, source, menu)
+                || !Slimefun.getProtectionManager()
+                        .hasPermission(player, target.getLocation(), Interaction.INTERACT_BLOCK)) {
             return false;
         }
 
@@ -321,8 +338,16 @@ public class RightClickMan extends SlimefunItem implements EnergyNetComponent {
         for (int slot : controlSlots) {
             preset.addItem(slot, new CustomItemStack(BUTTON_OFF, "§7Inactive", "§eClick to activate"),
                     (player, slot1, item, action) -> {
-                        Block b = player.getTargetBlock(null, 5);
                         if (!(player.getOpenInventory().getTopInventory().getHolder() instanceof BlockMenu menu)) {
+                            return false;
+                        }
+                        Block source = menu.getBlock();
+                        // An already-open menu is not permanent authorization.
+                        // Preserve the explicit inventory bypass from canOpen.
+                        if (!player.isOnline() || !isCurrentRobot(source, menu)
+                                || !(player.hasPermission("slimefun.inventory.bypass")
+                                || Slimefun.getProtectionManager().hasPermission(
+                                        player, source.getLocation(), Interaction.INTERACT_BLOCK))) {
                             return false;
                         }
                         ItemStack currentItem = menu.getItemInSlot(slot1);
