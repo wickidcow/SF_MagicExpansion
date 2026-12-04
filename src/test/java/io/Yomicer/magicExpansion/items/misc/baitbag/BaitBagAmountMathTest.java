@@ -58,11 +58,28 @@ class BaitBagAmountMathTest {
     }
 
     @Test
-    void legacyNegativeStoredCountsAreTreatedAsZeroForNewDeposits() {
-        var result = BaitBagAmountMath.deposit(-50L, 8);
-        assertEquals(8L, result.stored());
-        assertEquals(8, result.accepted());
-        assertEquals(0, result.remainder());
+    void malformedNegativeCountsRefuseDepositsWithoutChangingTheBalance() {
+        for (long stored : new long[]{-1, -2, Integer.MIN_VALUE, Long.MIN_VALUE}) {
+            for (int offered : new int[]{1, 64, Integer.MAX_VALUE}) {
+                var result = BaitBagAmountMath.deposit(stored, offered);
+                assertEquals(stored, result.stored());
+                assertEquals(0, result.accepted());
+                assertEquals(offered, result.remainder());
+            }
+        }
+    }
+
+    @Test
+    void typedBalancesDistinguishAbsentLegacyWideAndMalformedValues() {
+        assertEquals(0L, BaitBagAmountMath.readStored(false, null, null));
+        assertEquals(0L, BaitBagAmountMath.readStored(true, 0L, null));
+        assertEquals(Integer.MAX_VALUE, BaitBagAmountMath.readStored(true, null, Integer.MAX_VALUE));
+        assertEquals(Long.MAX_VALUE, BaitBagAmountMath.readStored(true, Long.MAX_VALUE, null));
+        assertEquals(Long.MIN_VALUE, BaitBagAmountMath.readStored(true, Long.MIN_VALUE, null));
+        assertEquals(Integer.MIN_VALUE, BaitBagAmountMath.readStored(true, null, Integer.MIN_VALUE));
+        assertEquals(-1L, BaitBagAmountMath.readStored(true, null, null));
+        assertEquals(-1L, BaitBagAmountMath.readStored(true, 0L, 0));
+        assertEquals(-1L, BaitBagAmountMath.readStored(false, 1L, null));
     }
 
     @Test

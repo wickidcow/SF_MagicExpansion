@@ -5,14 +5,20 @@ final class BaitBagAmountMath {
     private BaitBagAmountMath() {}
 
     static Transfer deposit(long current, int offered) {
-        long safeCurrent = Math.max(0L, current);
-        if (offered <= 0 || safeCurrent >= Long.MAX_VALUE) {
-            return new Transfer(safeCurrent, 0, Math.max(0, offered));
+        if (current < 0 || offered <= 0 || current == Long.MAX_VALUE) {
+            return new Transfer(current, 0, Math.max(0, offered));
         }
 
-        long free = Long.MAX_VALUE - safeCurrent;
+        long free = Long.MAX_VALUE - current;
         int accepted = (int) Math.min((long) offered, free);
-        return new Transfer(safeCurrent + accepted, accepted, offered - accepted);
+        return new Transfer(current + accepted, accepted, offered - accepted);
+    }
+
+    /** Missing is zero; an unreadable, contradictory or negative typed value is not empty. */
+    static long readStored(boolean present, Long wide, Integer legacy) {
+        if (!present) return wide == null && legacy == null ? 0L : -1L;
+        if ((wide == null) == (legacy == null)) return -1L;
+        return wide != null ? wide : legacy.longValue();
     }
 
     /** Plan an external debit without narrowing a historical long balance through an int-only API. */
