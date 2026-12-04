@@ -151,8 +151,11 @@ def run():
                                 args.wire_version, str(args.client_dependencies.resolve())], stdin=subprocess.PIPE,
                                text=True, stdout=botlog, stderr=subprocess.STDOUT)
         action('connect')
-        until(lambda: command('status').get('profile')
-              and 'WATER_CLOUD_CLIENT_LOADED' in (work / 'client.log').read_text())
+        def ready():
+            status = command('status')
+            return status.get('profile') and status.get('menusReady') and (
+                'WATER_CLOUD_CLIENT_LOADED' in (work / 'client.log').read_text())
+        until(ready)
         time.sleep(.5)
         for scenario in ('all-off', 'allow', 'all-six', 'deny-target', 'cancel-lowest', 'deny-source', 'revoke-source', 'move-away', 'gui-allow', 'gui-revoke'):
             command('check ' + scenario)

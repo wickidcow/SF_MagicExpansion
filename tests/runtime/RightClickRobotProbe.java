@@ -191,6 +191,8 @@ public final class RightClickRobotProbe extends JavaPlugin implements Listener {
             answer.put("ok", true);
             answer.put("online", player != null && player.isOnline());
             answer.put("profile", player != null && PlayerProfile.find(player).isPresent());
+            answer.put("menusReady", StorageCacheUtils.getMenu(source.getLocation()) != null
+                    && targets.stream().allMatch(target -> StorageCacheUtils.getMenu(target.getLocation()) != null));
         } catch (Throwable failure) {
             answer.put("ok", false);
             answer.put("error", failure.toString());
@@ -218,6 +220,12 @@ public final class RightClickRobotProbe extends JavaPlugin implements Listener {
         marker.setItemMeta(meta);
         player.getInventory().setItem(7, marker);
         byte[][] before = snapshot();
+        // Core startup can replace the initial menu asynchronously. Seed and invoke
+        // only the currently authoritative native menu, not the createBlock handle.
+        sourceMenu = StorageCacheUtils.getMenu(source.getLocation());
+        require(sourceMenu != null, "Authoritative robot menu not available");
+        require(StorageCacheUtils.getSlimefunItem(source.getLocation()) == robot,
+                "Authoritative robot identity changed");
         for (int slot = 9; slot <= 14; slot++) sourceMenu.replaceExistingItem(slot, new ItemStack(Material.BARRIER));
         if (!name.equals("all-off") && !name.startsWith("gui-")) sourceMenu.replaceExistingItem(11, new ItemStack(Material.LANTERN));
         if (name.equals("all-six")) for (int slot = 9; slot <= 14; slot++) sourceMenu.replaceExistingItem(slot, new ItemStack(Material.LANTERN));
@@ -230,6 +238,8 @@ public final class RightClickRobotProbe extends JavaPlugin implements Listener {
         sourceChecks = targetChecks = 0;
         boolean controlEnabled;
         try {
+            require(sourceMenu == StorageCacheUtils.getMenu(source.getLocation()),
+                    "Robot menu replaced before native interaction");
             if (name.startsWith("gui-")) {
                 require(sourceOpen, "GUI fixture must open while access is initially allowed");
                 sourceMenu.open(player);
