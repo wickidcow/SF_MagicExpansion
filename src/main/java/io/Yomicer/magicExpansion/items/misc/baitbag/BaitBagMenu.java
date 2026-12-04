@@ -345,36 +345,23 @@ public final class BaitBagMenu {
         return item != null && SlimefunItem.getByItem(item) instanceof BaitBag;
     }
 
-    private static int findBagSlot(Player player, ItemStack target) {
-        PlayerInventory inv = player.getInventory();
-        if (target != null) {
-            for (int i = 0; i < inv.getSize(); i++) {
-                ItemStack it = inv.getItem(i);
-                if (it != null && SlimefunUtils.isItemSimilar(it, target, true)) return i;
-            }
-        }
-        for (int i = 0; i < inv.getSize(); i++) {
-            if (isBaitBag(inv.getItem(i))) return i;
-        }
-        return -1;
-    }
-
     private static int findBagSlotById(Player player, String id) {
+        if (id == null || id.isBlank()) return -1;
         PlayerInventory inv = player.getInventory();
-        for (int i = 0; i < inv.getSize(); i++) {
-            ItemStack it = inv.getItem(i);
-            if (it != null && id.equals(getBagId(it))) return i;
-        }
-        return -1;
+        return BaitBagAdmission.uniqueSlot(inv.getSize(), slot -> {
+            ItemStack item = inv.getItem(slot);
+            return isBaitBag(item) && id.equals(getBagId(item));
+        });
     }
 
-    private static int findFreshBagSlot(Player player) {
-        PlayerInventory inv = player.getInventory();
-        for (int i = 0; i < inv.getSize(); i++) {
-            ItemStack it = inv.getItem(i);
-            if (isBaitBag(it) && getBagId(it) == null) return i;
-        }
-        return -1;
+    private static boolean canUseBag(Player player, int slot, ItemStack bag) {
+        if (!isBaitBag(bag) || bag.getAmount() != 1) return false;
+        String id = getBagId(bag);
+        boolean hasId = bag.hasItemMeta()
+                && bag.getItemMeta().getPersistentDataContainer().has(KEY_BAG_ID);
+        // An absent key is valid for a fresh/historical unbound bag. A present but
+        // unreadable key is not absent, and must not be replaced.
+        return !hasId || (id != null && !id.isBlank() && findBagSlotById(player, id) == slot);
     }
 
     private record ResolvedBag(int slot, ItemStack item) {
@@ -397,7 +384,9 @@ public final class BaitBagMenu {
 
     private static String getBagId(ItemStack bag) {
         if (bag == null || !bag.hasItemMeta()) return null;
-        return bag.getItemMeta().getPersistentDataContainer().get(KEY_BAG_ID, PersistentDataType.STRING);
+        PersistentDataContainer container = bag.getItemMeta().getPersistentDataContainer();
+        return container.has(KEY_BAG_ID, PersistentDataType.STRING)
+                ? container.get(KEY_BAG_ID, PersistentDataType.STRING) : null;
     }
 
     private static void setBagId(ItemStack bag, String id) {
@@ -417,7 +406,7 @@ public final class BaitBagMenu {
         // 主手 → 副手 → 快捷栏(左到右) → 背包(上到下,左到右), 只消耗第一个有可用鱼饵的袋子
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
 
             List<BaitEntry> candidates = new ArrayList<>();
             for (BaitEntry entry : BAITS) {
@@ -449,7 +438,7 @@ public final class BaitBagMenu {
     public static String peekFromBag(Player player, Set<String> supportedKeys) {
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
 
             List<BaitEntry> candidates = new ArrayList<>();
             for (BaitEntry entry : BAITS) {
@@ -477,7 +466,7 @@ public final class BaitBagMenu {
     public static boolean consumeFromBagByKey(Player player, String key) {
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
             for (BaitEntry entry : BAITS) {
                 if (!entry.key().equals(key)) continue;
                 long amount = getAmount(bag, entry);
@@ -535,45 +524,35 @@ public final class BaitBagMenu {
         }
 
         String bagId = getBagId(bag);
-        int slot = bagId != null ? findBagSlotById(player, bagId) : -1;
-
-        // On first open, prefer the actual hand that triggered the event. This avoids
-        // assigning a new bag UUID to some other identical fresh bag in the inventory.
-        if (slot < 0 && preferredSlot >= 0 && preferredSlot < player.getInventory().getSize()) {
-            ItemStack preferred = player.getInventory().getItem(preferredSlot);
-            if (preferred != null
-                    && preferred.getAmount() == 1
-                    && isBaitBag(preferred)
-                    && getBagId(preferred) == null
-                    && SlimefunUtils.isItemSimilar(preferred, bag, true)) {
-                slot = preferredSlot;
+        PlayerInventory inventory = player.getInventory();
+        int slot;
+        ItemStack current;
+        if (preferredSlot >= 0) {
+            // The event identifies one physical hand. Never fall back to another
+            // similar bag if that hand changed, or if two bags share an identity.
+            if (preferredSlot >= inventory.getSize()) return;
+            slot = preferredSlot;
+            current = inventory.getItem(slot);
+            if (!bag.equals(current) || !canUseBag(player, slot, current)) {
+                player.sendMessage(getGradientNameVer2("The Lure Bag is not in your inventory or its identity is ambiguous."));
+                return;
             }
-        }
-
-        if (slot < 0) {
-            slot = findFreshBagSlot(player);
-        }
-        if (slot < 0) {
-            slot = findBagSlot(player, bag);
-        }
-        if (slot < 0) {
-            player.sendMessage(getGradientNameVer2("The Lure Bag is not in your inventory."));
-            return;
-        }
-
-        ItemStack current = player.getInventory().getItem(slot);
-        if (current == null || current.getAmount() != 1 || !isBaitBag(current)) {
-            player.sendMessage(getGradientNameVer2(
-                    "Separate Lure Bags into single items before opening them."));
-            return;
+        } else {
+            ResolvedBag resolved = resolveBag(player, bagId);
+            if (resolved == null) {
+                player.sendMessage(getGradientNameVer2("The Lure Bag moved or is no longer available."));
+                return;
+            }
+            slot = resolved.slot();
+            current = resolved.item();
         }
         if (bagId == null) {
             setBagId(current, UUID.randomUUID().toString());
-            player.getInventory().setItem(slot, current);
+            inventory.setItem(slot, current);
             bagId = getBagId(current);
         }
-        if (bagId == null) {
-            player.sendMessage(getGradientNameVer2("Could not assign a Lure Bag identity."));
+        if (bagId == null || !canUseBag(player, slot, current)) {
+            player.sendMessage(getGradientNameVer2("Could not assign a unique Lure Bag identity."));
             return;
         }
         final String activeBagId = bagId;
@@ -655,7 +634,7 @@ public final class BaitBagMenu {
                 p.sendMessage(getGradientNameVer2("The Lure Bag moved or is no longer available."));
                 return true;
             }
-            if (getInputItem(resolved.item()) != null) return true;
+            if (hasInputPayload(resolved.item())) return false;
             fastInputFromInventory(p, menu, resolved.item(), resolved.slot(), it, s);
             return false;
         });
@@ -872,6 +851,10 @@ public final class BaitBagMenu {
     private static void handleInput(Player player, ChestMenu menu, ItemStack bag, int bagSlot, me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction action) {
         ItemStack cursor = player.getItemOnCursor();
         ItemStack stored = getInputItem(bag);
+        if (stored == null && hasInputPayload(bag)) {
+            player.sendMessage(getGradientNameVer2("Stored input cannot be read; its original data has been preserved."));
+            return;
+        }
 
         // Shift+点击: 槽内物品移到背包
         if (action.isShiftClicked()) {
@@ -907,6 +890,9 @@ public final class BaitBagMenu {
     /** Put an item into the persistent input. Returns any unaccepted remainder. */
     private static ItemStack placeIntoInput(
             Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack item) {
+        if (!BaitBagAdmission.canInsert(hasInputPayload(bag), isBaitBag(item))) {
+            return item.clone();
+        }
         BaitEntry direct = matchBait(item);
         if (direct != null) {
             BaitBagAmountMath.Transfer transfer =
@@ -940,8 +926,12 @@ public final class BaitBagMenu {
     /** Shift+left-click an inventory item into the input without losing overflow. */
     private static void fastInputFromInventory(
             Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack item, int invSlot) {
-        ItemStack remainder = placeIntoInput(player, menu, bag, bagSlot, item);
-        player.getInventory().setItem(invSlot, remainder);
+        PlayerInventory inventory = player.getInventory();
+        if (!BaitBagAdmission.canShift(bagSlot, invSlot, inventory.getSize())) return;
+        ItemStack current = inventory.getItem(invSlot);
+        if (!item.equals(current) || isBaitBag(current) || hasInputPayload(bag)) return;
+        ItemStack remainder = placeIntoInput(player, menu, bag, bagSlot, current);
+        inventory.setItem(invSlot, remainder);
     }
 
     /** 处理输入槽内持久化的来源物品(以太秘匣/量子存储/虚空之触) */
@@ -1034,11 +1024,24 @@ public final class BaitBagMenu {
         menu.replaceExistingItem(INPUT_SLOT, input == null ? new ItemStack(Material.AIR) : input);
     }
 
+    private static boolean hasInputPayload(ItemStack bag) {
+        return bag != null && bag.hasItemMeta()
+                && bag.getItemMeta().getPersistentDataContainer().has(KEY_INPUT_ITEM);
+    }
+
     private static ItemStack getInputItem(ItemStack bag) {
         if (bag == null || !bag.hasItemMeta()) return null;
-        String json = bag.getItemMeta().getPersistentDataContainer().get(KEY_INPUT_ITEM, PersistentDataType.STRING);
+        PersistentDataContainer container = bag.getItemMeta().getPersistentDataContainer();
+        if (!container.has(KEY_INPUT_ITEM, PersistentDataType.STRING)) return null;
+        String json = container.get(KEY_INPUT_ITEM, PersistentDataType.STRING);
         if (json == null || json.isEmpty()) return null;
-        return itemFromBase64(json);
+        try {
+            ItemStack item = itemFromBase64(json);
+            return item == null || item.getType().isAir() || item.getAmount() <= 0 ? null : item;
+        } catch (IllegalArgumentException | ClassCastException unreadable) {
+            // The raw key is left untouched. All admission paths refuse replacement.
+            return null;
+        }
     }
 
     private static void setInputItem(ItemStack bag, ItemStack item) {
