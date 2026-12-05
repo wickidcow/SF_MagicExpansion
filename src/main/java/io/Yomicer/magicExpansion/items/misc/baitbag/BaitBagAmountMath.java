@@ -31,6 +31,16 @@ final class BaitBagAmountMath {
         return new ExternalTransfer(stored + accepted, accepted, remaining);
     }
 
+    /** Plan a portable debit without changing either stored primitive type. */
+    static ExternalTransfer planPortable(long stored, boolean legacyDestination,
+                                         long available, long limit, boolean legacySource) {
+        long capacity = legacyDestination ? Integer.MAX_VALUE : Long.MAX_VALUE;
+        if (stored < 0 || stored >= capacity || available <= 0 || limit < available
+                || (legacySource && available > Integer.MAX_VALUE)) return null;
+        long accepted = Math.min(available, capacity - stored);
+        return new ExternalTransfer(stored + accepted, accepted, available - accepted);
+    }
+
     record ExternalTransfer(long stored, long accepted, long remaining) {}
 
     record Transfer(long stored, int accepted, int remainder) {}

@@ -83,6 +83,31 @@ class BaitBagAmountMathTest {
     }
 
     @Test
+    void portableWithdrawalPreservesHistoricalIntegerDestinationAndLongSource() {
+        var plan = BaitBagAmountMath.planPortable(Integer.MAX_VALUE - 2L, true,
+                Long.MAX_VALUE, Long.MAX_VALUE, false);
+        assertNotNull(plan);
+        assertEquals(Integer.MAX_VALUE, plan.stored());
+        assertEquals(2L, plan.accepted());
+        assertEquals(Long.MAX_VALUE - 2L, plan.remaining());
+    }
+
+    @Test
+    void portableWithdrawalPreservesIntegerSourceAndRejectsMalformedBalances() {
+        var plan = BaitBagAmountMath.planPortable(Long.MAX_VALUE - 3L, false,
+                Integer.MAX_VALUE, Long.MAX_VALUE, true);
+        assertNotNull(plan);
+        assertEquals(Long.MAX_VALUE, plan.stored());
+        assertEquals(3L, plan.accepted());
+        assertEquals(Integer.MAX_VALUE - 3L, plan.remaining());
+        assertNull(BaitBagAmountMath.planPortable(0, false, Integer.MAX_VALUE + 1L, Long.MAX_VALUE, true));
+        assertNull(BaitBagAmountMath.planPortable(0, false, 10L, 9L, false));
+        assertNull(BaitBagAmountMath.planPortable(-1, false, 10L, 10L, false));
+        assertNull(BaitBagAmountMath.planPortable(Integer.MAX_VALUE, true, 1L, 1L, true));
+        assertNull(BaitBagAmountMath.planPortable(0, false, 0L, 1L, false));
+    }
+
+    @Test
     void nonpositiveOffersDoNothing() {
         assertEquals(0, BaitBagAmountMath.deposit(10L, 0).accepted());
         assertEquals(0, BaitBagAmountMath.deposit(10L, -1).accepted());

@@ -645,7 +645,8 @@ public final class BaitBagMenu {
             ResolvedBag resolved = resolveBag(p, activeBagId);
             if (resolved == null) {
                 p.sendMessage(getGradientNameVer2("The Lure Bag moved or is no longer available."));
-                return true;
+                // A stale shift-click must not move a physical item into the display inventory.
+                return false;
             }
             if (hasInputPayload(resolved.item())) return false;
             fastInputFromInventory(p, menu, resolved.item(), resolved.slot(), it, s);
@@ -1002,36 +1003,9 @@ public final class BaitBagMenu {
             return;
         }
 
-        // ② 量子存储物品
+        // ② Portable Quantum Storage: stage both balances in one detached bag meta.
         if (hasQuantumPayload(source)) {
-            if (source.getAmount() != 1) return;
-            ItemMeta meta = source.getItemMeta();
-            NetworkStorage.QuantumCache qc;
-            try {
-                qc = NetworkStorage.getQuantumCache(meta);
-            } catch (IllegalArgumentException | ClassCastException malformed) {
-                return; // The portable source remains in the stored input.
-            }
-            if (qc == null || qc.getItemStack() == null) return;
-            BaitEntry qBait = matchBait(qc.getItemStack());
-            if (qBait == null) return;
-            long bagAmount = getAmount(bag, qBait);
-            if (bagAmount < 0) return;
-            long take = Math.min(qc.getAmountLong(), Long.MAX_VALUE - bagAmount);
-            if (take <= 0) return;
-            setAmount(bag, qBait, bagAmount + take);
-            qc.setAmount(qc.getAmountLong() - take);
-            NamespacedKey storageKey = findQuantumKey(meta);
-            if (storageKey != null) {
-                NetworkStorage.setCustom(meta, storageKey, NetworkStorage.QUANTUM_STORAGE_TYPE, qc);
-                NetworkStorage.refreshLore(meta, qc);
-            }
-            source.setItemMeta(meta);
-            // 更新输入槽内保存的量子存储物品(已扣减)
-            setInputItem(bag, source);
-            player.getInventory().setItem(bagSlot, bag);
-            player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
-            refreshBaitSlot(menu, bag, qBait);
+            withdrawPortable(player, menu, bag, bagSlot, source);
             return;
         }
 
@@ -1039,6 +1013,95 @@ public final class BaitBagMenu {
         if (sf instanceof VoidTouch) {
             handleVoidTouchInput(player, menu, bag, bagSlot, source);
         }
+    }
+
+    /**
+     * The stored input and lure balance live in the same bag metadata. Prepare
+     * both on detached copies, and commit the completed metadata only once.
+     * This does not make the outer player/cursor transaction crash-atomic.
+     */
+    private static void withdrawPortable(Player player, ChestMenu menu, ItemStack bag,
+                                         int bagSlot, ItemStack source) {
+        if (source.getAmount() != 1 || !source.equals(getInputItem(bag))) return;
+        ItemStack replacement = source.clone();
+        ItemMeta sourceMeta = replacement.getItemMeta();
+        ItemMeta bagMeta = bag.getItemMeta();
+        if (sourceMeta == null || bagMeta == null) return;
+        NamespacedKey storageKey = findQuantumKey(sourceMeta);
+        if (storageKey == null) return;
+
+        BaitEntry bait;
+        try {
+            PersistentDataContainer holder = sourceMeta.getPersistentDataContainer();
+            PersistentDataContainer raw = holder.get(storageKey, PersistentDataType.TAG_CONTAINER);
+            NetworkStorage.QuantumCache cache = NetworkStorage.getCustom(
+                    sourceMeta, storageKey, NetworkStorage.QUANTUM_STORAGE_TYPE);
+            if (raw == null || cache == null || cache.getItemStack() == null) return;
+            bait = matchBait(cache.getItemStack());
+            if (bait == null) return;
+
+            boolean primary = raw.has(NetworkStorage.AMOUNT);
+            boolean alternate = raw.has(NetworkStorage.AMOUNT3);
+            if (primary == alternate) return;
+            NamespacedKey quantityKey = primary ? NetworkStorage.AMOUNT : NetworkStorage.AMOUNT3;
+            boolean legacySource = raw.has(quantityKey, PersistentDataType.INTEGER);
+            long available = readTypedBalance(raw, quantityKey);
+            if (available != cache.getAmountLong()) return;
+
+            PersistentDataContainer bagData = bagMeta.getPersistentDataContainer();
+            NamespacedKey destinationKey = amountKey(bait.id());
+            boolean legacyDestination = bagData.has(destinationKey, PersistentDataType.INTEGER);
+            long stored = readTypedBalance(bagData, destinationKey);
+            var plan = BaitBagAmountMath.planPortable(stored, legacyDestination, available,
+                    cache.getLimitLong(), legacySource);
+            if (plan == null) return;
+
+            // Update only the original typed quantity, never reserialize QuantumCache.
+            if (legacySource) {
+                raw.set(quantityKey, PersistentDataType.INTEGER, Math.toIntExact(plan.remaining()));
+            } else {
+                raw.set(quantityKey, PersistentDataType.LONG, plan.remaining());
+            }
+            holder.set(storageKey, PersistentDataType.TAG_CONTAINER, raw);
+
+            // Update only an unambiguous existing English quantity line. Unknown
+            // historical/localized lore stays intact rather than being truncated.
+            List<String> lore = sourceMeta.getLore();
+            if (lore != null) {
+                String oldLine = "§eAmount: §f" + available;
+                int index = lore.indexOf(oldLine);
+                if (index >= 0 && index == lore.lastIndexOf(oldLine)) {
+                    List<String> updated = new ArrayList<>(lore);
+                    updated.set(index, "§eAmount: §f" + plan.remaining());
+                    sourceMeta.setLore(updated);
+                }
+            }
+            if (!replacement.setItemMeta(sourceMeta)) return;
+            String encoded = itemToBase64(replacement);
+            if (encoded == null || !replacement.equals(itemFromBase64(encoded))) return;
+
+            // Both fields are prepared in the same detached ItemMeta. Preserve an
+            // existing integer destination; an absent amount starts as LONG.
+            if (legacyDestination) {
+                bagData.set(destinationKey, PersistentDataType.INTEGER, Math.toIntExact(plan.stored()));
+            } else {
+                bagData.set(destinationKey, PersistentDataType.LONG, plan.stored());
+            }
+            bagData.set(KEY_INPUT_ITEM, PersistentDataType.STRING, encoded);
+        } catch (IllegalArgumentException | ClassCastException malformed) {
+            return; // The existing bag and stored input have not been modified.
+        }
+        // Verify the physical bag again before committing the staged metadata.
+        if (!bag.equals(player.getInventory().getItem(bagSlot)) || !bag.setItemMeta(bagMeta)) return;
+        player.getInventory().setItem(bagSlot, bag);
+        player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
+        refreshBaitSlot(menu, bag, bait);
+    }
+
+    private static long readTypedBalance(PersistentDataContainer raw, NamespacedKey key) {
+        Long wide = raw.has(key, PersistentDataType.LONG) ? raw.get(key, PersistentDataType.LONG) : null;
+        Integer legacy = raw.has(key, PersistentDataType.INTEGER) ? raw.get(key, PersistentDataType.INTEGER) : null;
+        return BaitBagAmountMath.readStored(raw.has(key), wide, legacy);
     }
 
     /** 鱼饵存储槽位映射(当前页动态构建, 分页后只定位本页已显示的鱼饵) */
@@ -1191,15 +1254,12 @@ public final class BaitBagMenu {
     private static NamespacedKey findQuantumKey(ItemMeta meta) {
         if (meta == null) return null;
         var container = meta.getPersistentDataContainer();
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE;
-        }
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE2, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE2;
-        }
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE3;
-        }
-        return null;
+        // INSTANCE and INSTANCE2 have the same historical "networks" namespace.
+        boolean primary = container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE);
+        boolean alternate = container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE3);
+        if (primary == alternate) return null;
+        NamespacedKey key = primary ? NetworkStorage.QUANTUM_STORAGE_INSTANCE
+                : NetworkStorage.QUANTUM_STORAGE_INSTANCE3;
+        return container.has(key, PersistentDataType.TAG_CONTAINER) ? key : null;
     }
 }
