@@ -12,9 +12,10 @@ CORE_SOURCE = '426d9a6bcd9f2085c0483ff8880ec8819e602b4a'
 CORE_SHA = 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'
 BUNDLE_SHA = '7c8f13f81dfe2ffa87240a312059222148460a91fedba3f3afffcaf63f7af040'
 BUNDLE_TRANSPORT_SHA = 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'
-NETWORK_SOURCE = '4442b873f54e2041bb787fa21d41ca9c91150d67'
-NETWORK_SHA = '963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
-NETWORK_NAME = 'SF_Networks1.0.70.jar'
+NETWORK_SOURCE = '8837c5298c14f20cc9da1a207c84b6d571d4dddd'
+NETWORK_SHA = '00c76b3b01052b1ae9b470aa177b7dd93703b8c3dbe6d61ab0e6654ca2c92ddf'
+NETWORK_NAME = 'SF_Networks1.0.71.jar'
+NETWORK_BASELINE_NAME = 'SF_Networks1.0.70.jar'
 MAGIC_NAME = 'SF_MagicExpansion1.1.23.jar'
 BUNDLE_NAME = 'SF_Addons_1.21.11-26.3.zip'
 CORE_NAME = 'Slimefun-Legacy4.1.83.jar'
@@ -63,7 +64,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     baseline = exact_artifact(bundle_path, BUNDLE_NAME, BUNDLE_SHA, BUNDLE_TRANSPORT_SHA)
     network = exact_artifact(network_path, NETWORK_NAME, NETWORK_SHA)
     magic = magic_path.read_bytes()
-    verify_jar(network, 'Networks', '1.0.70')
+    verify_jar(network, 'Networks', '1.0.71')
     verify_jar(magic, 'magicexpansion', '1.1.23')
     members = archive(baseline)
     manifest = json.loads(members['SF_ADDON_MANIFEST.json'])
@@ -76,7 +77,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         f"{r['sha256']}  {r['jar']}" for r in rows)
     candidates = {
         'wickidcow/SF_NetworksExp': (NETWORK_NAME, '5f1823ef3bfdf48dd7138fc8dff76f68d3062c51',
-                                    NETWORK_SOURCE, network, 15946471719),
+                                    NETWORK_SOURCE, network, 15951089274),
         'wickidcow/SF_MagicExpansion': (MAGIC_NAME, '015fe33d409f873fb1d31f0a09734f89277edf31',
                                        source, magic, None),
     }
@@ -86,12 +87,18 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         if row['repository'] not in candidates:
             continue
         name, previous, commit, data, artifact = candidates[row['repository']]
-        assert row['jar'] == name and row['commit'] == previous
+        old_name = NETWORK_BASELINE_NAME if name == NETWORK_NAME else name
+        old_version = '1.0.70' if name == NETWORK_NAME else '1.1.23'
+        assert row['jar'] == old_name and row['commit'] == previous and row['version'] == old_version
+        if old_name != name:
+            assert name not in members
+            del members[old_name]
         # Remove release/build evidence belonging to the replaced official JAR.
         for key in ('published_artifact', 'published_api_version', 'source_build_sha256',
                     'storage_pair_receipt', 'platform_support_evidence'):
             row.pop(key, None)
-        row.update(commit=commit, source_jar=name, sha256=sha(data),
+        row.update(commit=commit, jar=name, source_jar=name,
+                   version='1.0.71' if name == NETWORK_NAME else old_version, sha256=sha(data),
                    experimental_candidate={'publication': 'NOT_PUBLISHED', 'artifact': artifact})
         members[name] = data
     manifest['item_catalog_audit'] = {'publication': 'NOT_PUBLISHED', 'baseline_revision': 160,
@@ -109,7 +116,13 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     actual = archive((out / 'item-audit-bundle.zip').read_bytes())
     assert len([n for n in actual if n.endswith('.jar')]) == 45
     assert all(actual[n] == b for n, b in unchanged.items())
+    assert NETWORK_BASELINE_NAME not in actual
     assert actual[NETWORK_NAME] == network and actual[MAGIC_NAME] == magic
+    final_rows = json.loads(actual['SF_ADDON_MANIFEST.json'])['addons']
+    assert {n for n in actual if n.endswith('.jar')} == {r['jar'] for r in final_rows}
+    assert all(sha(actual[r['jar']]) == r['sha256'] for r in final_rows)
+    assert sorted(actual['SHA256SUMS.txt'].decode().splitlines()) == sorted(
+        f"{r['sha256']}  {r['jar']}" for r in final_rows)
     print('R160_PAIR_PREPARATION_PASS: 43 other addons byte-identical; two unpublished candidates')
 
 
