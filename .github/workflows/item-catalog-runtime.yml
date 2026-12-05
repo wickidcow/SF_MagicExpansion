@@ -10,6 +10,7 @@ on:
       - 'scripts/verify_native_miner_menu_probe.py'
       - 'scripts/capture_native_probe_failure.py'
       - 'scripts/test_capture_native_probe_failure.py'
+      - 'tests/runtime/FixtureChunkTickets.java'
       - 'tests/runtime/GeneratorBehaviorProbe.java'
       - 'tests/runtime/PowerRelayProbe.java'
       - 'tests/runtime/StackedVivariumProbe.java'
@@ -79,7 +80,7 @@ jobs:
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/machine-transaction tests/runtime/FixtureChunkTickets.java tests/runtime/MachineTransactionProbe.java
           printf "name: MagicExpansionMachineTransactionProbe\nmain: audit.MachineTransactionProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/machine-transaction/plugin.yml
           jar --create --file audit/MachineTransactionProbe.jar -C audit/classes/machine-transaction .
-          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/generator-behavior tests/runtime/GeneratorBehaviorProbe.java
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/generator-behavior tests/runtime/FixtureChunkTickets.java tests/runtime/GeneratorBehaviorProbe.java
           printf "name: MagicExpansionGeneratorBehaviorProbe\nmain: audit.GeneratorBehaviorProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/generator-behavior/plugin.yml
           jar --create --file audit/GeneratorBehaviorProbe.jar -C audit/classes/generator-behavior .
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/power-relay tests/runtime/FixtureChunkTickets.java tests/runtime/PowerRelayProbe.java
@@ -88,7 +89,7 @@ jobs:
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/stacked-vivarium tests/runtime/FixtureChunkTickets.java tests/runtime/StackedVivariumProbe.java
           printf "name: MagicExpansionStackedVivariumProbe\nmain: audit.StackedVivariumProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/stacked-vivarium/plugin.yml
           jar --create --file audit/StackedVivariumProbe.jar -C audit/classes/stacked-vivarium .
-          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/novelty-container tests/runtime/NoveltyContainerProbe.java
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/novelty-container tests/runtime/FixtureChunkTickets.java tests/runtime/NoveltyContainerProbe.java
           printf "name: MagicExpansionNoveltyContainerProbe\nmain: audit.NoveltyContainerProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/novelty-container/plugin.yml
           jar --create --file audit/NoveltyContainerProbe.jar -C audit/classes/novelty-container .
 
