@@ -43,7 +43,30 @@ for required in (
 ):
     assert required in workflow, f"Missing exact runtime evidence check: {required}"
 
-assert len(re.findall(r"software: (?:paper|purpur), minecraft:", workflow)) == 4
+# Keep all four exact historical baseline lanes, and require both explicitly
+# pinned experimental paired lanes. Do not silently replace a baseline row
+# with a candidate row or let an unrecognized lane satisfy a mere count.
+rows = re.findall(r"^\s*- (\{software: (?:paper|purpur), minecraft:[^\n]+\})$", workflow, re.M)
+baseline = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11'}",
+    "{software: paper, minecraft: '26.2', java: '25', lane: 'paper-26.2'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3'}",
+    "{software: purpur, minecraft: '26.3', java: '25', lane: 'purpur-26.3'}",
+}
+paired = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-networks-bulk', bulk: 'true'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-networks-bulk', bulk: 'true'}",
+}
+assert len(rows) == len(baseline | paired) and set(rows) == baseline | paired, "Native baseline or paired lane identity changed"
+for required in (
+    "if: matrix.bulk == 'true'",
+    "15941417581",
+    "47540748367",
+    "b01af13f8162d1000cec289923a34ea8837ff37c",
+    "963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b",
+    "LIVE_STACKED_NETWORKS_BULK_PASS",
+):
+    assert required in workflow, f"Missing pinned paired runtime evidence: {required}"
 assert "gh release upload" not in workflow
 assert "v4.1.76" not in workflow
-print("PASS: first-created 54-slot resource menu is validated on four exact-source runtime lanes")
+print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline and two pinned paired runtime lanes")
