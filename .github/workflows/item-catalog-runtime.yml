@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: magicexpansion-item-catalog-${{ github.ref }}
@@ -39,6 +40,8 @@ jobs:
           - {software: paper, minecraft: '26.2', java: '25', lane: 'paper-26.2'}
           - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3'}
           - {software: purpur, minecraft: '26.3', java: '25', lane: 'purpur-26.3'}
+          - {software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-networks-bulk', bulk: 'true'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-networks-bulk', bulk: 'true'}
 
     steps:
       - uses: actions/checkout@v6
@@ -93,9 +96,41 @@ jobs:
           printf "name: MagicExpansionNoveltyContainerProbe\nmain: audit.NoveltyContainerProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/novelty-container/plugin.yml
           jar --create --file audit/NoveltyContainerProbe.jar -C audit/classes/novelty-container .
 
+      - name: Obtain exact unpublished Networks bulk candidate for paired lanes only
+        if: matrix.bulk == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581 > audit/networks-artifact.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581/zip > audit/networks-candidate.jar
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          meta=json.loads(Path('audit/networks-artifact.json').read_text())
+          assert meta['id']==15941417581 and not meta['expired']
+          assert meta['workflow_run']['id']==47540748367
+          assert meta['workflow_run']['head_sha']=='b01af13f8162d1000cec289923a34ea8837ff37c'
+          assert meta['name']=='SF_Networks1.0.70.jar'
+          expected='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
+          raw=Path('audit/networks-candidate.jar')
+          if hashlib.sha256(raw.read_bytes()).hexdigest()!=expected:
+              # GitHub can wrap a single raw artifact in a transport ZIP.
+              with zipfile.ZipFile(raw) as archive:
+                  assert archive.namelist()==['SF_Networks1.0.70.jar']
+                  content=archive.read('SF_Networks1.0.70.jar')
+              raw.write_bytes(content)
+          assert raw.stat().st_size==1694071
+          assert hashlib.sha256(raw.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(raw) as jar:
+              assert jar.testzip() is None
+              assert 'io/github/sefiraat/networks/slimefun/network/NetworkQuantumStorage.class' in jar.namelist()
+          PY
+
       - name: Build disposable full 45-addon bundle with exact candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          PAIR_NETWORKS: ${{ matrix.bulk == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p audit/release
@@ -105,7 +140,7 @@ jobs:
             --pattern 'SF_Addons_1.21.11-26.3.zip' \
             --dir audit/release
           python3 - <<'PY'
-          import hashlib, json, re, zipfile
+          import hashlib, json, os, re, zipfile
           from pathlib import Path
 
           release=json.loads(Path('audit/release.json').read_text())
@@ -154,6 +189,23 @@ jobs:
               old_jar=rows[0]['jar']
               old_other={n:members[n] for n in members if n.endswith('.jar') and n!=old_jar}
               assert len(old_other)==44
+              paired=os.environ['PAIR_NETWORKS']=='true'
+              if paired:
+                  network_rows=[r for r in manifest['addons'] if r['repository']=='wickidcow/SF_NetworksExp']
+                  assert len(network_rows)==1
+                  network_row=network_rows[0]
+                  previous=network_row['jar']
+                  del old_other[previous]
+                  del members[previous]
+                  assert len(old_other)==43
+                  network_name='SF_Networks1.0.70.jar'
+                  assert network_name not in members
+                  network_bytes=Path('audit/networks-candidate.jar').read_bytes()
+                  network_digest=hashlib.sha256(network_bytes).hexdigest()
+                  assert network_digest=='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
+                  network_row.update(jar=network_name, source_jar=network_name, version='1.0.70',
+                                     sha256=network_digest, commit='b01af13f8162d1000cec289923a34ea8837ff37c')
+                  members[network_name]=network_bytes
               del members[old_jar]
               rows[0].update(
                   jar=candidate.name,
@@ -169,6 +221,12 @@ jobs:
                   'candidate_sha256':jar_sha,
                   'publication':'NOT_PUBLISHED',
               }
+              if paired:
+                  manifest['item_catalog_audit']['networks_candidate']={
+                      'commit':'b01af13f8162d1000cec289923a34ea8837ff37c',
+                      'sha256':network_digest,'artifact':15941417581,'run':47540748367,
+                      'publication':'NOT_PUBLISHED',
+                  }
               members['SF_ADDON_MANIFEST.json']=(json.dumps(manifest,indent=2)+'\n').encode()
               members['SHA256SUMS.txt']=''.join(
                   f"{hashlib.sha256(members[n]).hexdigest()}  {n}\n"
@@ -276,6 +334,8 @@ jobs:
           ! grep -Eq 'POWER_RELAY_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' power-relay.console.log
 
       - name: Exercise stacked vivarium long-batch conservation
+        env:
+          MAGIC_AUDIT_NETWORKS_BULK: ${{ matrix.bulk == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -f audit/full-stack/plugins/PowerRelayProbe.jar
@@ -287,6 +347,9 @@ jobs:
           test -s stacked-vivarium-result.txt
           cat stacked-vivarium-result.txt
           grep -Fxq STACKED_VIVARIUM_PASS <(head -n 1 stacked-vivarium-result.txt)
+          if [[ "$MAGIC_AUDIT_NETWORKS_BULK" == true ]]; then
+            grep -Fq LIVE_STACKED_NETWORKS_BULK_PASS stacked-vivarium.console.log
+          fi
           ! grep -Eq 'STACKED_VIVARIUM_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' stacked-vivarium.console.log
 
       - name: Exercise Page Chest and One Block conservation
@@ -342,6 +405,7 @@ jobs:
           name: magicexpansion-item-catalog-${{ matrix.lane }}
           path: |
             audit/build.log
+            audit/networks-artifact.json
             audit/runtime-smoke.log
             audit/item-audit-bundle.zip
             audit/full-stack/item-catalog-result.txt
