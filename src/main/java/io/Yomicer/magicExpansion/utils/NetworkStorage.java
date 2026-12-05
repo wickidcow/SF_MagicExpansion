@@ -731,42 +731,49 @@ public final class NetworkStorage {
      */
     public static boolean storeExact(
             @NotNull ItemStack storageItem, @NotNull ItemStack prototype, long outputAmount) {
-        if (outputAmount <= 0L || !storageItem.hasItemMeta()) {
+        if (outputAmount <= 0L || storageItem.getAmount() != 1 || !storageItem.hasItemMeta()) {
             return false;
         }
 
+        // ItemMeta is detached from the live stack. Preserve the original compound
+        // and its unknown fields rather than serializing a reduced QuantumCache.
         ItemMeta meta = storageItem.getItemMeta();
-        NamespacedKey key = findStorageKey(meta);
-        if (key == null) {
+        PersistentDataContainer holder = meta.getPersistentDataContainer();
+        boolean primary = holder.has(QUANTUM_STORAGE_INSTANCE);
+        boolean alternate = holder.has(QUANTUM_STORAGE_INSTANCE3);
+        if (primary == alternate) {
             return false;
         }
-
-        QuantumCache cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
-        if (cache == null
+        NamespacedKey key = primary ? QUANTUM_STORAGE_INSTANCE : QUANTUM_STORAGE_INSTANCE3;
+        if (!holder.has(key, PersistentDataType.TAG_CONTAINER)) {
+            return false;
+        }
+        final PersistentDataContainer raw;
+        final QuantumCache cache;
+        try {
+            raw = holder.get(key, PersistentDataType.TAG_CONTAINER);
+            cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
+        } catch (IllegalArgumentException invalidData) {
+            return false;
+        }
+        if (raw == null || cache == null
                 || cache.getItemStack() == null
                 || !SlimefunUtils.isItemSimilar(prototype, cache.getItemStack(), true)) {
             return false;
         }
 
         synchronized (cache) {
-            long stored = cache.getAmountLong();
-            long limit = cache.getLimitLong();
-            if (stored < 0L || limit < stored) {
+            long before = cache.getAmountLong();
+            if (!PortableQuantumAmount.apply(raw, cache, outputAmount)) {
                 return false;
             }
-            if (!cache.isVoidExcess() && outputAmount > limit - stored) {
-                return false;
+            // A full void-enabled storage accepts the batch without changing data.
+            if (cache.getAmountLong() == before) {
+                return true;
             }
-
-            long leftover = cache.increaseAmount(outputAmount);
-            if (leftover != 0L) {
-                return false;
-            }
-
-            setCustom(meta, key, QUANTUM_STORAGE_TYPE, cache);
+            holder.set(key, PersistentDataType.TAG_CONTAINER, raw);
             refreshLore(meta, cache);
-            storageItem.setItemMeta(meta);
-            return true;
+            return storageItem.setItemMeta(meta);
         }
     }
 
