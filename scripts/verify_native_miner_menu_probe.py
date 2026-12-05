@@ -38,7 +38,7 @@ for required in (
     "dc44e130ff1279133992797ab09d518fc55a30d8e2eb0a0f831727064219d044",
     "f4aa46b87563ede5c6f80eab7e03fc61d836e1e6bd13fd6636c189672026b9f2",
     "manifest['bundle_revision']==150",
-    "SLIMEFUN_SMOKE_VERSION: '4.1.77'",
+    "SLIMEFUN_SMOKE_VERSION: ${{ matrix.current == 'true' && '4.1.83' || '4.1.77' }}",
     "MACHINE_TRANSACTION_PASS",
 ):
     assert required in workflow, f"Missing exact runtime evidence check: {required}"
@@ -57,7 +57,22 @@ paired = {
     "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-networks-bulk', bulk: 'true'}",
     "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-networks-bulk', bulk: 'true'}",
 }
-assert len(rows) == len(baseline | paired) and set(rows) == baseline | paired, "Native baseline or paired lane identity changed"
+current = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-r160-bulk', bulk: 'true', current: 'true'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-r160-bulk', bulk: 'true', current: 'true'}",
+}
+assert len(rows) == len(baseline | paired | current) and set(rows) == baseline | paired | current, "Native baseline or paired lane identity changed"
+for required in (
+    "if: matrix.current == 'true'",
+    "426d9a6bcd9f2085c0483ff8880ec8819e602b4a",
+    "15906233899",
+    "15913101486",
+    "15946471719",
+    "4442b873f54e2041bb787fa21d41ca9c91150d67",
+    "scripts/prepare_current_pair.py",
+    "R160_PAIR_PREPARATION_PASS",
+):
+    assert required in workflow, f"Missing exact r160 paired evidence: {required}"
 for required in (
     "if: matrix.bulk == 'true'",
     "15941417581",
@@ -69,4 +84,4 @@ for required in (
     assert required in workflow, f"Missing pinned paired runtime evidence: {required}"
 assert "gh release upload" not in workflow
 assert "v4.1.76" not in workflow
-print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline and two pinned paired runtime lanes")
+print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline, two historical paired and two current r160 paired runtime lanes")
