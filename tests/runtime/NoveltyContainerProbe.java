@@ -41,13 +41,14 @@ import org.bukkit.plugin.java.JavaPlugin;
  * Real-server conservation probe for Page Chest and One Block world-mutation primitives.
  */
 public final class NoveltyContainerProbe extends JavaPlugin {
-    private final List<Chunk> heldChunks = new ArrayList<>();
+    private final FixtureChunkTickets tickets = new FixtureChunkTickets(this);
 
     @Override
     public void onEnable() {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             try {
                 runProbe();
+                tickets.assertEmpty();
                 publish("NOVELTY_CONTAINER_PASS\n"
                         + "page_chest=exact\n"
                         + "page_corruption=fail_closed\n"
@@ -66,9 +67,7 @@ public final class NoveltyContainerProbe extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        for (Chunk chunk : heldChunks) {
-            chunk.removePluginChunkTicket(this);
-        }
+        tickets.close();
     }
 
     private void runProbe() throws Exception {
@@ -247,9 +246,7 @@ public final class NoveltyContainerProbe extends JavaPlugin {
     private void auditCrop(MagicCrop crop, Location location) throws Exception {
         World world = location.getWorld();
         check(world != null, "Magic Crop world missing");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         Location soilLoc = location.clone().add(0, -1, 0);
         soilLoc.getBlock().setType(Material.FARMLAND, false);
@@ -308,6 +305,7 @@ public final class NoveltyContainerProbe extends JavaPlugin {
             blocks.removeBlockData(location);
             block.setType(Material.AIR, false);
             soilLoc.getBlock().setType(Material.AIR, false);
+            tickets.release(location);
         }
     }
 
@@ -332,9 +330,7 @@ public final class NoveltyContainerProbe extends JavaPlugin {
     private Fixture createFixture(SlimefunItem item, Location location) {
         World world = location.getWorld();
         check(world != null, "Fixture world missing");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
         blocks.getChunkData(chunk);
@@ -358,6 +354,7 @@ public final class NoveltyContainerProbe extends JavaPlugin {
             Slimefun.getDatabaseManager().getBlockDataController().removeBlockData(location);
             location.getBlock().setType(Material.AIR, false);
             removeNearbyDrops(location);
+            tickets.release(location);
         } catch (Throwable error) {
             getLogger().log(Level.WARNING, "Probe cleanup failed at " + location, error);
         }
