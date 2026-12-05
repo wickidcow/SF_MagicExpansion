@@ -54,7 +54,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
                         + "portable_serialized_roundtrip=metadata_preserved\n"
                         + "normal_vivarium_split_output=single_energy_charge\n"
                         + "normal_vivarium_local_receipt=partial_and_zero\n"
-                        + "normal_vivarium_malformed_storage=unchanged_local_fallback\n");
+                        + "normal_vivarium_malformed_storage=unchanged_local_fallback\n"
+                        + "normal_vivarium_cargo=bounded_cache_receipt_and_local_fallback\n");
             } catch (Throwable error) {
                 getLogger().log(Level.SEVERE, "STACKED_VIVARIUM_FATAL", error);
                 publish("STACKED_VIVARIUM_FAIL\nfatal=" + error + "\n");
@@ -175,7 +176,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
                     "Successful exact deposit did not consume exactly one machine energy cost");
 
             verifyPortable(stackItem, stack, energy, stackLocation, outputTemplate, initialCharge);
-            verifyOrdinaryVivarium(normalVivarium, stackLocation.clone().add(2, 0, 0), outputTemplate, fish);
+            verifyOrdinaryVivarium(normalVivarium, stackLocation.clone().add(2, 0, 0), outputTemplate, fish,
+                    target, touch);
         } finally {
             cleanup(stackLocation);
             cleanup(targetLocation);
@@ -299,7 +301,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
         check(Arrays.equals(before, stacked.serializeAsBytes()), "Partial stack refusal changed bytes");
     }
 
-    private void verifyOrdinaryVivarium(SlimefunItem machine, Location location, ItemStack template, ItemStack sourceFish) {
+    private void verifyOrdinaryVivarium(SlimefunItem machine, Location location, ItemStack template, ItemStack sourceFish,
+                                         Fixture target, ItemStack touch) {
         check(machine instanceof FishOutputMachine, "Normal vivarium registration changed");
         check(machine.getBlockTicker() != null, "Normal vivarium ticker missing");
         Fixture fixture = createFixture(machine, location);
@@ -375,6 +378,52 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check(ordinaryOutput(fixture.menu(), template) == 20, "Malformed storage prevented local output");
             check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
                     "Malformed storage fallback energy incorrect");
+
+            // Registered ordinary ticker against the existing Cargo destination:
+            // partial, full, unlimited-near-overflow and malformed bounds.
+            fixture.menu().replaceExistingItem(50, touch.clone());
+            byte[] touchBefore = fixture.menu().getItemInSlot(50).serializeAsBytes();
+            String originalType = target.data().getData("item_type_0");
+            String[][] cargoCases = {
+                    {"90", "100", "100", "10", "false"},
+                    {"100", "100", "100", "20", "false"},
+                    {"100", "100", "100", "0", "true"},
+                    {Long.toString(Long.MAX_VALUE - 3L), "-1", Long.toString(Long.MAX_VALUE), "17", "false"},
+                    {"90", "invalid", "90", "20", "false"},
+                    {"90", "80", "90", "20", "false"},
+                    {"-5", "-1", "-5", "20", "false"},
+                    {"0", "-1", "0", "20", "false"},
+                    {"invalid", "-1", "invalid", "20", "false"}
+            };
+            for (String[] cargoCase : cargoCases) {
+                target.data().setData("item_count_0", cargoCase[0]);
+                target.data().setData("item_max_0", cargoCase[1]);
+                resetOrdinaryOutput(fixture.menu(), Boolean.parseBoolean(cargoCase[4]));
+                energy.setCharge(location, initial, fixture.data());
+                machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+                check(cargoCase[2].equals(target.data().getData("item_count_0")), "Cargo balance mismatch: " + Arrays.toString(cargoCase));
+                check(cargoCase[1].equals(target.data().getData("item_max_0")), "Cargo limit changed");
+                check(originalType.equals(target.data().getData("item_type_0")), "Cargo type changed");
+                check(ordinaryOutput(fixture.menu(), template) == Integer.parseInt(cargoCase[3]), "Cargo local remainder mismatch");
+                long expectedCharge = Boolean.parseBoolean(cargoCase[4]) ? initial : initial - FishOutputMachine.ENERGY_CONSUMPTION;
+                check(energy.getChargeLong(location, fixture.data()) == expectedCharge, "Cargo energy receipt mismatch");
+            }
+            target.data().setData("item_count_0", "90");
+            target.data().setData("item_max_0", "100");
+            resetOrdinaryOutput(fixture.menu(), false);
+            energy.setCharge(location, initial, fixture.data());
+            target.data().setPendingRemove(true);
+            try {
+                machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+                check("90".equals(target.data().getData("item_count_0")), "Pending removal accepted cargo output");
+                check(ordinaryOutput(fixture.menu(), template) == 20, "Pending removal lost local fallback");
+                check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
+                        "Pending removal fallback energy mismatch");
+            } finally {
+                target.data().setPendingRemove(false);
+            }
+            check("90".equals(target.data().getData("item_count_0")), "Rejected cargo write replayed after cancellation");
+            check(Arrays.equals(touchBefore, fixture.menu().getItemInSlot(50).serializeAsBytes()), "Cargo binding item changed");
 
             // Invoke the actual local receipt path against a native BlockMenu:
             // one bucket slot admits fewer than 64, a second attempt admits zero.

@@ -318,9 +318,15 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
 
                             if (sfItem != null) {
                                 if (sfItem instanceof CargoCoreMore) {
-                                    if (pushItemToCargoCore(targetLocation, outItems)){
+                                    int accepted = pushItemToCargoCore(targetLocation, outItems);
+                                    if (accepted > 0) {
                                         removeCharge(block.getLocation(), getEnergyConsumption());
-                                        return;
+                                        chargeTaken = true;
+                                        int remaining = outItems.getAmount() - accepted;
+                                        if (remaining == 0) {
+                                            return;
+                                        }
+                                        outItems.setAmount(remaining);
                                     }
                                 } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
                                     // 虚空之触绑定网络量子存储方块：直接存入该方块缓存
@@ -360,123 +366,75 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
 
     }
 
-    private boolean pushItemToCargoCore (Location loc, ItemStack item) {
+    private int pushItemToCargoCore(Location loc, ItemStack item) {
         BlockMenu inv = StorageCacheUtils.getMenu(loc);
-        if (inv != null) {
-            SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
-            if (data == null) return false;
-            if (hasStoredItem(data, item)) {
-                storeItemToExistingSlot(data, item);
-                return true;
-            } else {
-                return false;
-            }
-        }
-        return false;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
+        return inv == null || data == null ? 0 : storeOrdinaryCargoOutput(data, item);
     }
-    /**
-     * 检查CargoCore中是否已经有该物品
-     */
-    private boolean hasStoredItem(SlimefunBlockData data, ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) return false;
 
+    // Admission into an existing positive-count Cargo slot, preserving its
+    // historical type and limit. This is a cache receipt, not a durable commit.
+    // Never catch a write exception and fall back: the write may have partially
+    // succeeded before persistence scheduling failed.
+    static int storeOrdinaryCargoOutput(SlimefunBlockData data, ItemStack item) {
+        if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+            return 0;
+        }
         ItemStack prototype = item.clone();
         prototype.setAmount(1);
-
-        // 遍历所有存储槽位
-        for (int i = 0; i < MAX_STORED_ITEMS; i++) {
-            String jsonData = data.getData("item_type_" + i);
-            if (jsonData == null || jsonData.isEmpty()) continue;
-
-            try {
-                ItemStack storedItem = itemFromBase64(jsonData);
-                if (storedItem != null && storedItem.getType() != Material.AIR) {
-                    storedItem.setAmount(1); // 确保只比较类型
-
-                    // 比较物品是否相同
-                    if (SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        // 检查当前数量
-                        String countStr = data.getData("item_count_" + i);
-                        if (countStr != null && !countStr.isEmpty()) {
-                            try {
-                                long count = Long.parseLong(countStr);
-                                if (count > 0) {
-                                    return true; // 有该物品且数量>0
-                                }
-                            } catch (Exception e) {
-                                continue;
-                            }
-                        }
-                    }
+        synchronized (data) {
+            if (!data.isDataLoaded() || data.isPendingRemove()) {
+                return 0;
+            }
+            for (int i = 0; i < MAX_STORED_ITEMS; i++) {
+                String json = data.getData("item_type_" + i);
+                if (json == null || json.isEmpty()) {
+                    continue;
                 }
-            } catch (Exception e) {
-                continue;
+                ItemStack stored;
+                try {
+                    stored = itemFromBase64(json);
+                } catch (RuntimeException invalidItem) {
+                    continue;
+                }
+                if (stored == null || stored.getType().isAir()) {
+                    continue;
+                }
+                stored.setAmount(1);
+                if (!SlimefunUtils.isItemSimilar(prototype, stored, true)) {
+                    continue;
+                }
+
+                String countKey = "item_count_" + i;
+                long current;
+                long max;
+                try {
+                    current = Long.parseLong(data.getData(countKey));
+                    String limit = data.getData("item_max_" + i);
+                    max = limit == null || limit.isEmpty() ? -1L : Long.parseLong(limit);
+                } catch (NumberFormatException invalidCountOrLimit) {
+                    return 0;
+                }
+                int accepted = ordinaryCargoAdmission(current, max, item.getAmount());
+                if (accepted == 0) {
+                    return 0;
+                }
+                data.setData(countKey, Long.toString(current + accepted));
+                return accepted;
             }
         }
-
-        return false;
+        return 0;
     }
-    /**
-     * 只向已有物品的槽位存储(不创建新槽位)
-     */
-    private void storeItemToExistingSlot(SlimefunBlockData data, ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) return;
 
-        ItemStack prototype = item.clone();
-        prototype.setAmount(1);
-        int amountToStore = item.getAmount();
-
-        // 查找匹配的已有槽位
-        for (int i = 0; i < MAX_STORED_ITEMS; i++) {
-            String jsonData = data.getData("item_type_" + i);
-            if (jsonData == null || jsonData.isEmpty()) continue;
-
-            try {
-                ItemStack storedItem = itemFromBase64(jsonData);
-                if (storedItem != null && storedItem.getType() != Material.AIR) {
-                    storedItem.setAmount(1); // 确保只比较类型
-
-                    if (SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        // 找到匹配的槽位,增加数量
-                        long currentCount = 0;
-                        String countStr = data.getData("item_count_" + i);
-                        if (countStr != null && !countStr.isEmpty()) {
-                            try {
-                                currentCount = Long.parseLong(countStr);
-                            } catch (Exception e) {
-                                continue;
-                            }
-                        }
-
-                        // 计算新数量
-                        long newCount = currentCount + amountToStore;
-                        data.setData("item_count_" + i, String.valueOf(newCount));
-
-                        // 检查是否有数量限制
-                        String maxStr = data.getData("item_max_" + i);
-                        if (maxStr != null && !maxStr.isEmpty()) {
-                            try {
-                                long maxCount = Long.parseLong(maxStr);
-                                if (maxCount != -1 && newCount > maxCount) {
-                                    // 如果超过上限,调整到上限
-                                    newCount = maxCount;
-                                    data.setData("item_count_" + i, String.valueOf(newCount));
-                                }
-                            } catch (Exception e) {
-                                // 最大数量解析失败,忽略
-                            }
-                        }
-
-                        // 存储成功,返回
-                        return;
-                    }
-                }
-            } catch (Exception e) {
-                continue;
-            }
+    static int ordinaryCargoAdmission(long current, long max, int offered) {
+        if (current <= 0L || max < -1L || offered <= 0) {
+            return 0;
         }
-
-        // 如果没有找到匹配的槽位,什么也不做(不存储新物品)
+        long ceiling = max == -1L ? Long.MAX_VALUE : max;
+        if (current >= ceiling) {
+            return 0;
+        }
+        return (int) Math.min((long) offered, ceiling - current);
     }
 
     /**
