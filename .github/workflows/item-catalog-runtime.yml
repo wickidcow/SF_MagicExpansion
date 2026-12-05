@@ -285,6 +285,38 @@ jobs:
           grep -Fxq NOVELTY_CONTAINER_PASS <(head -n 1 novelty-container-result.txt)
           ! grep -Eq 'NOVELTY_CONTAINER_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' novelty-container.console.log
 
+      - name: Reject native server thread and shutdown faults across all six probes
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee audit/full-stack/shutdown-audit.txt
+          import re
+          from pathlib import Path
+
+          root = Path('audit/full-stack')
+          phases = ('item-catalog', 'machine-transaction', 'generator-behavior',
+                    'power-relay', 'stacked-vivarium', 'novelty-container')
+          faults = re.compile(r'Thread failed main thread check|Accessing poi chunk off-main|Error executing task on Server|Server thread dump|Watchdog Thread|A single server tick took')
+          failed = False
+          for phase in phases:
+              path = root / (phase + '.console.log')
+              if not path.is_file() or path.stat().st_size == 0:
+                  print(f'FAIL: missing or empty {path}')
+                  failed = True
+                  continue
+              matches = [(n, line) for n, line in enumerate(
+                  path.read_text(encoding='utf-8', errors='strict').splitlines(), 1)
+                  if faults.search(line)]
+              if matches:
+                  failed = True
+                  for n, line in matches:
+                      print(f'FAIL: {path}:{n}: {line}')
+              else:
+                  print(f'PASS: {path}: no server thread/shutdown fault markers')
+          if failed:
+              raise SystemExit(1)
+          print('NATIVE_SHUTDOWN_AUDIT_PASS')
+          PY
+
       - name: Preserve item catalog evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -308,5 +340,6 @@ jobs:
             audit/full-stack/novelty-container-result.txt
             audit/full-stack/novelty-container.console.log
             audit/full-stack/smoke-result.txt
+            audit/full-stack/shutdown-audit.txt
             target/surefire-reports/TEST-*.xml
           if-no-files-found: warn
