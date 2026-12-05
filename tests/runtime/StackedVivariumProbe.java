@@ -228,11 +228,92 @@ public final class StackedVivariumProbe extends JavaPlugin {
                     "Successful exact deposit did not consume exactly one machine energy cost");
 
             verifyPortable(stackItem, stack, energy, stackLocation, outputTemplate, initialCharge);
+            if (Boolean.parseBoolean(System.getenv("MAGIC_AUDIT_NETWORKS_BULK"))) {
+                verifyStackedNetworkBulk(stackItem, stack, stackLocation, outputTemplate, touch, energy, initialCharge);
+            }
             verifyOrdinaryVivarium(normalVivarium, stackLocation.clone().add(2, 0, 0), outputTemplate, fish,
                     target, touch);
         } finally {
             cleanup(stackLocation);
             cleanup(targetLocation);
+        }
+    }
+
+    /** The paired candidate must receive the actual registered stacked ticker's huge batch. */
+    @SuppressWarnings("unchecked")
+    private void verifyStackedNetworkBulk(SlimefunItem machine, Fixture source, Location location,
+                                         ItemStack template, ItemStack originalTouch,
+                                         EnergyNetComponent energy, long initialCharge) {
+        SlimefunItem quantum = Slimefun.getRegistry().getAllSlimefunItems().stream()
+                .filter(NetworkStorage::isQuantumStorageBlock)
+                .sorted(java.util.Comparator.comparing(SlimefunItem::getId))
+                .findFirst().orElseThrow();
+        Location destination = location.clone().add(4, 0, 0);
+        Fixture target = createFixture(quantum, destination);
+        Map<Location, Object> caches = null;
+        Object cache = null;
+        try {
+            Class<?> type = quantum.getClass();
+            caches = (Map<Location, Object>) type.getMethod("getCaches").invoke(null);
+            quantum.getBlockTicker().tick(target.block(), quantum, target.data());
+            cache = caches.get(destination);
+            check(cache != null, "Paired Quantum cache missing");
+            check(type.getMethod("tryInputAmount", Location.class, ItemStack.class, long.class,
+                    cache.getClass(), boolean.class).getReturnType() == long.class, "Paired bulk API missing");
+            type.getMethod("setItem", BlockMenu.class, ItemStack.class, long.class)
+                    .invoke(null, target.menu(), template.clone(), 90L);
+            var amount = cache.getClass().getMethod("getAmountLong");
+            var limit = cache.getClass().getMethod("setLimit", long.class);
+            var voidMode = cache.getClass().getMethod("setVoidExcess", boolean.class);
+            var storedItem = cache.getClass().getMethod("getItemStack");
+            limit.invoke(cache, 100L);
+            voidMode.invoke(cache, false);
+
+            ItemStack touch = originalTouch.clone();
+            var meta = touch.getItemMeta();
+            meta.getPersistentDataContainer().set(new NamespacedKey(MagicExpansion.getInstance(), "touch_x"),
+                    PersistentDataType.INTEGER, destination.getBlockX());
+            meta.getPersistentDataContainer().set(new NamespacedKey(MagicExpansion.getInstance(), "touch_y"),
+                    PersistentDataType.INTEGER, destination.getBlockY());
+            meta.getPersistentDataContainer().set(new NamespacedKey(MagicExpansion.getInstance(), "touch_z"),
+                    PersistentDataType.INTEGER, destination.getBlockZ());
+            check(touch.setItemMeta(meta), "Could not bind paired storage");
+            source.menu().replaceExistingItem(50, touch);
+            byte[] binding = source.menu().getItemInSlot(50).serializeAsBytes();
+            byte[] fish = source.menu().getItemInSlot(49).serializeAsBytes();
+            byte[] fragment = source.menu().getItemInSlot(0).serializeAsBytes();
+            byte[] storedBytes = ((ItemStack) storedItem.invoke(cache)).serializeAsBytes();
+            energy.setCharge(location, initialCharge, source.data());
+            machine.getBlockTicker().tick(source.block(), machine, source.data());
+            check(((Number) amount.invoke(cache)).longValue() == 90L, "Undersized paired storage changed");
+            check(energy.getChargeLong(location, source.data()) == initialCharge, "Rejected bulk charged energy");
+
+            limit.invoke(cache, 90L + EXPECTED_BATCH);
+            machine.getBlockTicker().tick(source.block(), machine, source.data());
+            check(((Number) amount.invoke(cache)).longValue() == 90L + EXPECTED_BATCH,
+                    "Actual stacked Quantum bulk production was truncated or refused");
+            check(Long.toString(90L + EXPECTED_BATCH).equals(target.data().getData("stored_amount")),
+                    "Actual stacked Quantum bulk receipt missing");
+            check(energy.getChargeLong(location, source.data()) ==
+                    initialCharge - FishOutputMachineStack.ENERGY_CONSUMPTION, "Bulk production energy mismatch");
+
+            voidMode.invoke(cache, true);
+            energy.setCharge(location, initialCharge, source.data());
+            machine.getBlockTicker().tick(source.block(), machine, source.data());
+            check(((Number) amount.invoke(cache)).longValue() == 90L + EXPECTED_BATCH,
+                    "Configured full void bulk changed count");
+            check(energy.getChargeLong(location, source.data()) ==
+                    initialCharge - FishOutputMachineStack.ENERGY_CONSUMPTION, "Void bulk energy mismatch");
+            check(Arrays.equals(binding, source.menu().getItemInSlot(50).serializeAsBytes()), "Bulk binding changed");
+            check(Arrays.equals(fish, source.menu().getItemInSlot(49).serializeAsBytes()), "Bulk fish changed");
+            check(Arrays.equals(fragment, source.menu().getItemInSlot(0).serializeAsBytes()), "Bulk fragment changed");
+            check(Arrays.equals(storedBytes, ((ItemStack) storedItem.invoke(cache)).serializeAsBytes()), "Bulk template changed");
+            getLogger().info("LIVE_STACKED_NETWORKS_BULK_PASS");
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Paired Quantum fixture failed", failure);
+        } finally {
+            if (caches != null && cache != null) caches.remove(destination, cache);
+            cleanup(destination);
         }
     }
 

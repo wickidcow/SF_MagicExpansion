@@ -570,12 +570,58 @@ public final class NetworkStorage {
                 var amountReader = type.getMethod("getAmountLong");
                 var limitReader = type.getMethod("getLimitLong");
                 var voidReader = type.getMethod("isVoidExcess");
-                var inputMethod = cls.getMethod("tryInputItem", Location.class, ItemStack[].class, type);
-                var syncMethod = cls.getMethod("syncBlock", Location.class, type);
                 long initial = ((Number) amountReader.invoke(cache)).longValue();
                 long limit = ((Number) limitReader.invoke(cache)).longValue();
                 boolean voidExcess = (boolean) voidReader.invoke(cache);
 
+                // The new optional API is selected before any mutating call.
+                // Once invoked, even an exception may mean it accepted output.
+                // Never replay that offer through the historical int API.
+                java.lang.reflect.Method bulk = null;
+                try {
+                    bulk = cls.getMethod("tryInputAmount", Location.class, ItemStack.class,
+                            long.class, type, boolean.class);
+                } catch (NoSuchMethodException absent) {
+                    // Older Networks releases retain their existing int path.
+                }
+                if (bulk != null) {
+                    final var bulkMethod = bulk;
+                    if (bulkMethod.getReturnType() != long.class) return outputAmount;
+                    QuantumDepositReceipt.BulkPort bulkPort = new QuantumDepositReceipt.BulkPort() {
+                        private void requireCurrent() throws ReflectiveOperationException {
+                            if (caches.get(location) != cache || StorageCacheUtils.getBlock(location) != data
+                                    || !data.isDataLoaded() || data.isPendingRemove()
+                                    || ((Number) limitReader.invoke(cache)).longValue() != limit
+                                    || (boolean) voidReader.invoke(cache) != voidExcess) {
+                                throw new IllegalStateException("Storage changed during bulk insertion");
+                            }
+                        }
+
+                        @Override public long insert(long offered) throws ReflectiveOperationException {
+                            requireCurrent();
+                            return (long) bulkMethod.invoke(null, location, prototype.clone(), offered, cache, exact);
+                        }
+
+                        @Override public long amount() throws ReflectiveOperationException {
+                            requireCurrent();
+                            return ((Number) amountReader.invoke(cache)).longValue();
+                        }
+
+                        @Override public void verifySync() throws ReflectiveOperationException {
+                            if (!Long.toString(amount()).equals(data.getData("stored_amount"))) {
+                                throw new IllegalStateException("Quantum bulk sync receipt disagrees with live cache");
+                            }
+                        }
+                    };
+                    try {
+                        return QuantumDepositReceipt.depositBulk(outputAmount, initial, limit, voidExcess, exact, bulkPort);
+                    } catch (QuantumDepositReceipt.Uncertain uncertain) {
+                        throw new UncertainBlockDeposit(location, uncertain);
+                    }
+                }
+
+                var inputMethod = cls.getMethod("tryInputItem", Location.class, ItemStack[].class, type);
+                var syncMethod = cls.getMethod("syncBlock", Location.class, type);
                 QuantumDepositReceipt.Port port = new QuantumDepositReceipt.Port() {
                     private void requireCurrent() throws ReflectiveOperationException {
                         if (caches.get(location) != cache || StorageCacheUtils.getBlock(location) != data

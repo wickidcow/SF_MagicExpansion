@@ -40,6 +40,74 @@ class QuantumDepositReceiptTest {
         }
     }
 
+    private static final class BulkFake implements QuantumDepositReceipt.BulkPort {
+        long amount;
+        final long limit;
+        final boolean voidExcess;
+        int calls;
+        int verifies;
+        int fault;
+        BulkFake(long amount, long limit, boolean voidExcess) {
+            this.amount = amount;
+            this.limit = limit;
+            this.voidExcess = voidExcess;
+        }
+        @Override public long insert(long offered) throws ReflectiveOperationException {
+            calls++;
+            if (fault == 1) throw new ReflectiveOperationException("before write");
+            if (fault == 2) return offered;
+            long stored = Math.min(offered, limit - amount);
+            if (fault == 3) stored--;
+            amount += stored;
+            if (fault == 4) throw new ReflectiveOperationException("after write");
+            if (fault == 5) return -1L;
+            if (fault == 6) return offered;
+            return voidExcess ? 0L : offered - stored;
+        }
+        @Override public long amount() { return amount; }
+        @Override public void verifySync() throws ReflectiveOperationException {
+            verifies++;
+            if (fault == 7) throw new ReflectiveOperationException("missing sync receipt");
+        }
+    }
+
+    @Test void bulkLongOfferIsOneCallAndPreservesExactPartialAndVoid() {
+        long huge = 1_374_252_095_126_592L;
+        var full = new BulkFake(90L, Long.MAX_VALUE, false);
+        assertEquals(0L, QuantumDepositReceipt.depositBulk(huge, 90L, Long.MAX_VALUE, false, true, full));
+        assertEquals(90L + huge, full.amount);
+        assertEquals(1, full.calls);
+        assertEquals(1, full.verifies);
+        var partial = new BulkFake(90L, 100L, false);
+        assertEquals(huge - 10L, QuantumDepositReceipt.depositBulk(huge, 90L, 100L, false, false, partial));
+        assertEquals(100L, partial.amount);
+        assertEquals(1, partial.calls);
+        var reject = new BulkFake(90L, 100L, false);
+        assertEquals(huge, QuantumDepositReceipt.depositBulk(huge, 90L, 100L, false, true, reject));
+        assertEquals(0, reject.calls);
+        var voided = new BulkFake(Long.MAX_VALUE - 2L, Long.MAX_VALUE, true);
+        assertEquals(0L, QuantumDepositReceipt.depositBulk(huge, Long.MAX_VALUE - 2L,
+                Long.MAX_VALUE, true, true, voided));
+        assertEquals(Long.MAX_VALUE, voided.amount);
+        assertEquals(1, voided.calls);
+    }
+
+    @Test void bulkFaultNeverRetriesOrTreatsMutationAsRefusal() {
+        for (int fault : new int[]{1, 3, 4, 5, 6, 7}) {
+            var p = new BulkFake(10L, 100L, false);
+            p.fault = fault;
+            assertThrows(QuantumDepositReceipt.Uncertain.class,
+                    () -> QuantumDepositReceipt.depositBulk(20L, 10L, 100L, false, true, p));
+            assertEquals(1, p.calls);
+        }
+        var p = new BulkFake(10L, 100L, false);
+        p.fault = 2;
+        assertEquals(20L, QuantumDepositReceipt.depositBulk(20L, 10L, 100L, false, true, p));
+        assertEquals(10L, p.amount);
+        assertEquals(1, p.calls);
+        assertEquals(0, p.verifies);
+    }
+
     @Test void exactCapacityRejectsWithoutInvocation() {
         var p = new Fake(95, 100, false);
         assertEquals(20, QuantumDepositReceipt.deposit(20, 95, 100, false, true, p));

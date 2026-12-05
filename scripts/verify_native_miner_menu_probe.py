@@ -38,12 +38,53 @@ for required in (
     "dc44e130ff1279133992797ab09d518fc55a30d8e2eb0a0f831727064219d044",
     "f4aa46b87563ede5c6f80eab7e03fc61d836e1e6bd13fd6636c189672026b9f2",
     "manifest['bundle_revision']==150",
-    "SLIMEFUN_SMOKE_VERSION: '4.1.77'",
+    "SLIMEFUN_SMOKE_VERSION: ${{ matrix.current == 'true' && '4.1.83' || '4.1.77' }}",
     "MACHINE_TRANSACTION_PASS",
 ):
     assert required in workflow, f"Missing exact runtime evidence check: {required}"
 
-assert len(re.findall(r"software: (?:paper|purpur), minecraft:", workflow)) == 4
+# Keep all four exact historical baseline lanes, and require both explicitly
+# pinned experimental paired lanes. Do not silently replace a baseline row
+# with a candidate row or let an unrecognized lane satisfy a mere count.
+rows = re.findall(r"^\s*- (\{software: (?:paper|purpur), minecraft:[^\n]+\})$", workflow, re.M)
+baseline = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11'}",
+    "{software: paper, minecraft: '26.2', java: '25', lane: 'paper-26.2'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3'}",
+    "{software: purpur, minecraft: '26.3', java: '25', lane: 'purpur-26.3'}",
+}
+paired = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-networks-bulk', bulk: 'true'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-networks-bulk', bulk: 'true'}",
+}
+current = {
+    "{software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-r160-bulk', bulk: 'true', current: 'true'}",
+    "{software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-r160-bulk', bulk: 'true', current: 'true'}",
+}
+assert len(rows) == len(baseline | paired | current) and set(rows) == baseline | paired | current, "Native baseline or paired lane identity changed"
+for required in (
+    "if: matrix.current == 'true'",
+    "426d9a6bcd9f2085c0483ff8880ec8819e602b4a",
+    "15906233899",
+    "15913101486",
+    "15951089274",
+    "47563402699",
+    "8837c5298c14f20cc9da1a207c84b6d571d4dddd",
+    "SF_Networks1.0.71.jar",
+    "00c76b3b01052b1ae9b470aa177b7dd93703b8c3dbe6d61ab0e6654ca2c92ddf",
+    "scripts/prepare_current_pair.py",
+    "R160_PAIR_PREPARATION_PASS",
+):
+    assert required in workflow, f"Missing exact r160 paired evidence: {required}"
+for required in (
+    "if: matrix.bulk == 'true'",
+    "15941417581",
+    "47540748367",
+    "b01af13f8162d1000cec289923a34ea8837ff37c",
+    "963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b",
+    "LIVE_STACKED_NETWORKS_BULK_PASS",
+):
+    assert required in workflow, f"Missing pinned paired runtime evidence: {required}"
 assert "gh release upload" not in workflow
 assert "v4.1.76" not in workflow
-print("PASS: first-created 54-slot resource menu is validated on four exact-source runtime lanes")
+print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline, two historical paired and two current r160 paired runtime lanes")
