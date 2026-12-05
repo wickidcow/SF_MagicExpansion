@@ -11,6 +11,7 @@ import io.Yomicer.magicExpansion.items.misc.CargoFragment;
 import io.Yomicer.magicExpansion.items.misc.fish.FishKeys;
 import io.Yomicer.magicExpansion.items.tools.VoidTouch;
 import io.Yomicer.magicExpansion.utils.SameItemJudge;
+import io.Yomicer.magicExpansion.utils.NetworkStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetComponent;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
@@ -18,6 +19,7 @@ import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.logging.Level;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
@@ -30,6 +32,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /** Real-server conservation test for the large-output stacked vivarium path. */
@@ -45,7 +48,9 @@ public final class StackedVivariumProbe extends JavaPlugin {
                 publish("STACKED_VIVARIUM_PASS\n"
                         + "batch=" + EXPECTED_BATCH + "\n"
                         + "small_destination=unchanged\n"
-                        + "unlimited_destination=exact\n");
+                        + "unlimited_destination=exact\n"
+                        + "portable_ticker=exact_and_energy_conserved\n"
+                        + "portable_serialized_roundtrip=metadata_preserved\n");
             } catch (Throwable error) {
                 getLogger().log(Level.SEVERE, "STACKED_VIVARIUM_FATAL", error);
                 publish("STACKED_VIVARIUM_FAIL\nfatal=" + error + "\n");
@@ -164,10 +169,104 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check(energy.getChargeLong(stackLocation, stack.data())
                             == initialCharge - FishOutputMachineStack.ENERGY_CONSUMPTION,
                     "Successful exact deposit did not consume exactly one machine energy cost");
+
+            verifyPortable(stackItem, stack, energy, stackLocation, outputTemplate, initialCharge);
         } finally {
             cleanup(stackLocation);
             cleanup(targetLocation);
         }
+    }
+
+    private static final NamespacedKey EXTRA = new NamespacedKey("historical", "extra_field");
+    private static final NamespacedKey OUTER = new NamespacedKey("historical", "outer_field");
+
+    private static ItemStack portable(ItemStack template, long limit, boolean legacyInt, boolean voidExcess) {
+        ItemStack item = new ItemStack(Material.BARREL);
+        var meta = item.getItemMeta();
+        var holder = meta.getPersistentDataContainer();
+        var cache = new NetworkStorage.QuantumCache(template.clone(), 10L, limit, voidExcess, false);
+        var raw = NetworkStorage.QUANTUM_STORAGE_TYPE.toPrimitive(cache, holder.getAdapterContext());
+        raw.remove(NetworkStorage.AMOUNT);
+        if (legacyInt) {
+            raw.set(NetworkStorage.AMOUNT3, PersistentDataType.INTEGER, 10);
+        } else {
+            raw.set(NetworkStorage.AMOUNT3, PersistentDataType.LONG, 10L);
+        }
+        raw.set(EXTRA, PersistentDataType.STRING, "keep nested historical metadata");
+        holder.set(OUTER, PersistentDataType.STRING, "keep outer historical metadata");
+        holder.set(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, PersistentDataType.TAG_CONTAINER, raw);
+        meta.setLore(List.of("Historical prefix", "", "Item", "Amount"));
+        check(item.setItemMeta(meta), "Could not construct portable fixture");
+        return item;
+    }
+
+    private static PersistentDataContainer rawPortable(ItemStack item) {
+        var holder = item.getItemMeta().getPersistentDataContainer();
+        check("keep outer historical metadata".equals(holder.get(OUTER, PersistentDataType.STRING)),
+                "Outer metadata changed");
+        check(!holder.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE), "Storage namespace rewritten");
+        var raw = holder.get(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, PersistentDataType.TAG_CONTAINER);
+        check(raw != null, "Alternate storage compound missing");
+        check("keep nested historical metadata".equals(raw.get(EXTRA, PersistentDataType.STRING)),
+                "Unknown nested storage metadata lost");
+        check(!raw.has(NetworkStorage.AMOUNT), "Amount namespace rewritten");
+        return raw;
+    }
+
+    private static void verifyPortable(SlimefunItem machine, Fixture stack, EnergyNetComponent energy,
+                                       Location location, ItemStack template, long initialCharge) {
+        // Exercise the real registered ticker, not only the detached helper.
+        ItemStack small = portable(template, 100L, false, false);
+        stack.menu().replaceExistingItem(50, small);
+        energy.setCharge(location, initialCharge, stack.data());
+        byte[] before = stack.menu().getItemInSlot(50).serializeAsBytes();
+        machine.getBlockTicker().tick(stack.block(), machine, stack.data());
+        check(Arrays.equals(before, stack.menu().getItemInSlot(50).serializeAsBytes()),
+                "Rejected portable batch changed the physical slot bytes");
+        check(energy.getChargeLong(location, stack.data()) == initialCharge,
+                "Rejected portable batch consumed energy");
+
+        ItemStack wide = portable(template, Long.MAX_VALUE, false, false);
+        stack.menu().replaceExistingItem(50, wide);
+        machine.getBlockTicker().tick(stack.block(), machine, stack.data());
+        ItemStack actual = stack.menu().getItemInSlot(50);
+        check(actual != null && actual.getAmount() == 1, "Portable stack identity/amount changed");
+        long expected = 10L + EXPECTED_BATCH;
+        var raw = rawPortable(actual);
+        check(Long.valueOf(expected).equals(raw.get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)),
+                "Portable ticker did not deposit the complete long batch");
+        check(Long.valueOf(Long.MAX_VALUE).equals(raw.get(NetworkStorage.MAX_AMOUNT, PersistentDataType.LONG)),
+                "Portable capacity changed");
+        check(energy.getChargeLong(location, stack.data()) == initialCharge - FishOutputMachineStack.ENERGY_CONSUMPTION,
+                "Portable ticker did not consume exactly one energy cost");
+
+        // Native item serialization roundtrip, not a world restart.
+        ItemStack restored = ItemStack.deserializeBytes(actual.serializeAsBytes());
+        check(Long.valueOf(expected).equals(rawPortable(restored).get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)),
+                "Portable count/type lost across native item serialization");
+        check(NetworkStorage.storeExact(restored, template, 1L), "Restored portable item cannot receive a deposit");
+        check(Long.valueOf(expected + 1L).equals(rawPortable(restored).get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)),
+                "Restored portable item deposit incorrect");
+
+        ItemStack legacy = portable(template, Long.MAX_VALUE, true, false);
+        check(NetworkStorage.storeExact(legacy, template, 1L), "Historical integer deposit rejected");
+        check(Integer.valueOf(11).equals(rawPortable(legacy).get(NetworkStorage.AMOUNT3, PersistentDataType.INTEGER)),
+                "Historical integer type or value changed");
+        before = legacy.serializeAsBytes();
+        check(!NetworkStorage.storeExact(legacy, template, Long.MAX_VALUE - 11L),
+                "Historical integer overflow admitted");
+        check(Arrays.equals(before, legacy.serializeAsBytes()), "Integer overflow rejection changed bytes");
+
+        ItemStack voided = portable(template, 10L, false, true);
+        before = voided.serializeAsBytes();
+        check(NetworkStorage.storeExact(voided, template, Long.MAX_VALUE), "Configured full void refused");
+        check(Arrays.equals(before, voided.serializeAsBytes()), "Full void changed bytes");
+
+        ItemStack stacked = portable(template, Long.MAX_VALUE, false, false);
+        stacked.setAmount(2);
+        before = stacked.serializeAsBytes();
+        check(!NetworkStorage.storeExact(stacked, template, 1L), "Stacked portable item admitted");
+        check(Arrays.equals(before, stacked.serializeAsBytes()), "Rejected stacked item changed bytes");
     }
 
     private Fixture createFixture(SlimefunItem item, Location location) {
