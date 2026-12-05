@@ -19,7 +19,6 @@ import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.logging.Level;
@@ -39,13 +38,15 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Real-server conservation test for the large-output stacked vivarium path. */
 public final class StackedVivariumProbe extends JavaPlugin {
     private static final long EXPECTED_BATCH = 1_374_252_095_126_592L;
-    private final List<Chunk> heldChunks = new ArrayList<>();
+    private final FixtureChunkTickets tickets = new FixtureChunkTickets(this);
 
     @Override
     public void onEnable() {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             try {
                 runProbe();
+                tickets.assertEmpty();
+                getLogger().info("FIXTURE_TICKETS_RELEASED");
                 publish("STACKED_VIVARIUM_PASS\n"
                         + "batch=" + EXPECTED_BATCH + "\n"
                         + "small_destination=unchanged\n"
@@ -66,9 +67,7 @@ public final class StackedVivariumProbe extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        for (Chunk chunk : heldChunks) {
-            chunk.removePluginChunkTicket(this);
-        }
+        tickets.close();
     }
 
     private void runProbe() {
@@ -533,9 +532,7 @@ public final class StackedVivariumProbe extends JavaPlugin {
     private Fixture createFixture(SlimefunItem item, Location location) {
         World world = location.getWorld();
         check(world != null, "Fixture world missing");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
         blocks.getChunkData(chunk);
@@ -557,8 +554,9 @@ public final class StackedVivariumProbe extends JavaPlugin {
             Slimefun.getTickerTask().resumeMachineTicker(location);
             Slimefun.getDatabaseManager().getBlockDataController().removeBlockData(location);
             location.getBlock().setType(Material.AIR, false);
+            tickets.release(location);
         } catch (Throwable error) {
-            getLogger().log(Level.WARNING, "Stacked vivarium fixture cleanup failed at " + location, error);
+            throw new IllegalStateException("Stacked vivarium fixture cleanup failed at " + location, error);
         }
     }
 

@@ -76,16 +76,16 @@ jobs:
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/item-catalog tests/runtime/ItemCatalogProbe.java
           printf "name: MagicExpansionItemCatalogProbe\nmain: audit.ItemCatalogProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/item-catalog/plugin.yml
           jar --create --file audit/ItemCatalogProbe.jar -C audit/classes/item-catalog .
-          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/machine-transaction tests/runtime/MachineTransactionProbe.java
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/machine-transaction tests/runtime/FixtureChunkTickets.java tests/runtime/MachineTransactionProbe.java
           printf "name: MagicExpansionMachineTransactionProbe\nmain: audit.MachineTransactionProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/machine-transaction/plugin.yml
           jar --create --file audit/MachineTransactionProbe.jar -C audit/classes/machine-transaction .
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/generator-behavior tests/runtime/GeneratorBehaviorProbe.java
           printf "name: MagicExpansionGeneratorBehaviorProbe\nmain: audit.GeneratorBehaviorProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/generator-behavior/plugin.yml
           jar --create --file audit/GeneratorBehaviorProbe.jar -C audit/classes/generator-behavior .
-          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/power-relay tests/runtime/PowerRelayProbe.java
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/power-relay tests/runtime/FixtureChunkTickets.java tests/runtime/PowerRelayProbe.java
           printf "name: MagicExpansionPowerRelayProbe\nmain: audit.PowerRelayProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/power-relay/plugin.yml
           jar --create --file audit/PowerRelayProbe.jar -C audit/classes/power-relay .
-          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/stacked-vivarium tests/runtime/StackedVivariumProbe.java
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/stacked-vivarium tests/runtime/FixtureChunkTickets.java tests/runtime/StackedVivariumProbe.java
           printf "name: MagicExpansionStackedVivariumProbe\nmain: audit.StackedVivariumProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/stacked-vivarium/plugin.yml
           jar --create --file audit/StackedVivariumProbe.jar -C audit/classes/stacked-vivarium .
           javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/novelty-container tests/runtime/NoveltyContainerProbe.java
