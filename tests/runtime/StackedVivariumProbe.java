@@ -161,6 +161,57 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check(energy.getChargeLong(stackLocation, stack.data()) == initialCharge,
                     "Failed exact deposit consumed energy");
 
+            // The exact path must refuse invalid, full and pending-removal
+            // destinations before it changes either the count or machine energy.
+            String originalType = target.data().getData("item_type_0");
+            byte[] originalBinding = stack.menu().getItemInSlot(50).serializeAsBytes();
+            byte[] originalFish = stack.menu().getItemInSlot(49).serializeAsBytes();
+            byte[] originalFragment = stack.menu().getItemInSlot(0).serializeAsBytes();
+            String[][] rejected = {
+                    {"0", "-1"},
+                    {"-5", "-1"},
+                    {"invalid", "-1"},
+                    {"90", "invalid"},
+                    {"90", "-2"},
+                    {"90", "80"},
+                    {Long.toString(Long.MAX_VALUE - EXPECTED_BATCH + 1L), "-1"},
+                    {"90", Long.toString(90L + EXPECTED_BATCH - 1L)}
+            };
+            for (String[] test : rejected) {
+                target.data().setData("item_count_0", test[0]);
+                target.data().setData("item_max_0", test[1]);
+                stackItem.getBlockTicker().tick(stack.block(), stackItem, stack.data());
+                check(test[0].equals(target.data().getData("item_count_0")), "Rejected exact Cargo balance changed");
+                check(test[1].equals(target.data().getData("item_max_0")), "Rejected exact Cargo limit changed");
+                check(originalType.equals(target.data().getData("item_type_0")), "Rejected exact Cargo type changed");
+                check(energy.getChargeLong(stackLocation, stack.data()) == initialCharge, "Rejected exact Cargo consumed energy");
+            }
+            target.data().setData("item_count_0", "90");
+            target.data().setData("item_max_0", "-1");
+            target.data().setPendingRemove(true);
+            try {
+                stackItem.getBlockTicker().tick(stack.block(), stackItem, stack.data());
+                check("90".equals(target.data().getData("item_count_0")), "Pending removal accepted exact Cargo output");
+                check(energy.getChargeLong(stackLocation, stack.data()) == initialCharge, "Pending exact Cargo consumed energy");
+                // Direct native data check: a caller's earlier lookup may be stale.
+                try {
+                    var exact = FishOutputMachine.class.getDeclaredMethod(
+                            "storeItemToExistingSlotCachedLongExact",
+                            SlimefunBlockData.class, ItemStack.class, long.class);
+                    exact.setAccessible(true);
+                    check(!(boolean) exact.invoke(null, target.data(), outputTemplate, EXPECTED_BATCH),
+                            "Direct exact admission accepted pending-removal data");
+                    check("90".equals(target.data().getData("item_count_0")), "Direct pending Cargo changed balance");
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException("Could not verify exact Cargo admission", failure);
+                }
+            } finally {
+                target.data().setPendingRemove(false);
+            }
+            check(Arrays.equals(originalBinding, stack.menu().getItemInSlot(50).serializeAsBytes()), "Exact Cargo binding changed");
+            check(Arrays.equals(originalFish, stack.menu().getItemInSlot(49).serializeAsBytes()), "Exact Cargo fish changed");
+            check(Arrays.equals(originalFragment, stack.menu().getItemInSlot(0).serializeAsBytes()), "Exact Cargo fragment changed");
+
             // Unlimited storage must receive the complete long batch in one transaction.
             target.data().setData("item_max_0", "-1");
             stackItem.getBlockTicker().tick(stack.block(), stackItem, stack.data());

@@ -444,7 +444,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
      */
     static boolean storeItemToExistingSlotCachedLongExact(
             SlimefunBlockData data, ItemStack item, long amountToStore) {
-        if (item == null || item.getType() == Material.AIR || amountToStore <= 0L) {
+        if (item == null || item.getType().isAir() || amountToStore <= 0L) {
             return false;
         }
 
@@ -452,55 +452,60 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
         prototype.setAmount(1);
 
         synchronized (data) {
+            if (!data.isDataLoaded() || data.isPendingRemove()) {
+                return false;
+            }
             for (int i = 0; i < MAX_STORED_ITEMS; i++) {
                 String jsonData = data.getData("item_type_" + i);
                 if (jsonData == null || jsonData.isEmpty()) {
                     continue;
                 }
 
+                ItemStack storedItem;
                 try {
-                    ItemStack storedItem = itemFromBase64(jsonData);
-                    if (storedItem == null || storedItem.getType() == Material.AIR) {
-                        continue;
-                    }
-                    storedItem.setAmount(1);
-                    if (!SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        continue;
-                    }
+                    storedItem = itemFromBase64(jsonData);
+                } catch (RuntimeException invalidItem) {
+                    continue;
+                }
+                if (storedItem == null || storedItem.getType().isAir()) {
+                    continue;
+                }
+                storedItem.setAmount(1);
+                if (!SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
+                    continue;
+                }
 
-                    String countStr = data.getData("item_count_" + i);
-                    long current = countStr == null || countStr.isEmpty()
-                            ? 0L
-                            : Long.parseLong(countStr);
-                    if (current < 0L) {
-                        return false;
-                    }
-
-                    String maxStr = data.getData("item_max_" + i);
-                    long ceiling = Long.MAX_VALUE;
-                    if (maxStr != null && !maxStr.isEmpty()) {
-                        long configured = Long.parseLong(maxStr);
-                        if (configured < -1L) {
-                            return false;
-                        }
-                        if (configured >= 0L) {
-                            ceiling = configured;
-                        }
-                    }
-
-                    if (current > ceiling || amountToStore > ceiling - current) {
-                        return false;
-                    }
-
-                    data.setData("item_count_" + i, Long.toString(current + amountToStore));
-                    return true;
-                } catch (RuntimeException ignored) {
+                String countKey = "item_count_" + i;
+                long current;
+                long max;
+                try {
+                    current = Long.parseLong(data.getData(countKey));
+                    String limit = data.getData("item_max_" + i);
+                    max = limit == null || limit.isEmpty() ? -1L : Long.parseLong(limit);
+                } catch (NumberFormatException invalidCountOrLimit) {
                     return false;
                 }
+                if (!exactCargoAdmission(current, max, amountToStore)) {
+                    return false;
+                }
+
+                // A thrown write is not a rejection: core may already have
+                // changed its cache before persistence scheduling failed.
+                // Propagate the uncertainty instead of silently retrying here.
+                data.setData(countKey, Long.toString(current + amountToStore));
+                return true;
             }
         }
 
         return false;
+    }
+
+    static boolean exactCargoAdmission(long current, long max, long offered) {
+        if (current <= 0L || max < -1L || offered <= 0L) {
+            return false;
+        }
+        long ceiling = max == -1L ? Long.MAX_VALUE : max;
+        return current < ceiling && offered <= ceiling - current;
     }
 
     // Long-safe write used by large-output machines. It intentionally reuses the
