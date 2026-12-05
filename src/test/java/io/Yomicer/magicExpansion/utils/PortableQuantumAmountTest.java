@@ -96,4 +96,35 @@ class PortableQuantumAmountTest {
         assertEquals(Long.MAX_VALUE, voidCache.getAmountLong());
         assertEquals("preserve", raw.get(SENTINEL, PersistentDataType.STRING));
     }
+
+    @Test
+    void partialDepositPreservesAliasAndReturnsExcessEvenWithVoidEnabled() {
+        var raw = raw();
+        raw.set(NetworkStorage.AMOUNT3, PersistentDataType.LONG, 10L);
+        var cache = cache(10L, 25L, true);
+        assertEquals(5L, PortableQuantumAmount.applyPartial(raw, cache, 20L));
+        assertEquals(25L, raw.get(NetworkStorage.AMOUNT3, PersistentDataType.LONG));
+        assertEquals(25L, cache.getAmountLong());
+        assertEquals(7L, PortableQuantumAmount.applyPartial(raw, cache, 7L));
+        assertEquals("preserve", raw.get(SENTINEL, PersistentDataType.STRING));
+        assertFalse(raw.has(NetworkStorage.AMOUNT));
+    }
+
+    @Test
+    void partialDepositRefusesMalformedAndUnrepresentableBalances() {
+        var raw = raw();
+        raw.set(NetworkStorage.AMOUNT, PersistentDataType.INTEGER, Integer.MAX_VALUE - 1);
+        var cache = cache(Integer.MAX_VALUE - 1L, Long.MAX_VALUE, false);
+        assertEquals(2L, PortableQuantumAmount.applyPartial(raw, cache, 2L));
+        assertEquals(Integer.MAX_VALUE - 1, raw.get(NetworkStorage.AMOUNT, PersistentDataType.INTEGER));
+        assertEquals(0L, PortableQuantumAmount.applyPartial(raw, cache, 1L));
+        assertEquals(Integer.MAX_VALUE, raw.get(NetworkStorage.AMOUNT, PersistentDataType.INTEGER));
+        raw.set(NetworkStorage.AMOUNT3, PersistentDataType.LONG, 4L);
+        assertEquals(8L, PortableQuantumAmount.applyPartial(raw, cache, 8L));
+        raw.remove(NetworkStorage.AMOUNT3);
+        raw.set(NetworkStorage.AMOUNT, PersistentDataType.INTEGER, -7);
+        assertEquals(8L, PortableQuantumAmount.applyPartial(raw, cache(-7, 100, false), 8L));
+        assertEquals(-7, raw.get(NetworkStorage.AMOUNT, PersistentDataType.INTEGER));
+        assertEquals("preserve", raw.get(SENTINEL, PersistentDataType.STRING));
+    }
 }

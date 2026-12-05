@@ -10,10 +10,20 @@ final class PortableQuantumAmount {
     }
 
     static boolean apply(PersistentDataContainer raw, NetworkStorage.QuantumCache cache, long offered) {
+        return offered > 0L && deposit(raw, cache, offered, true) == 0L;
+    }
+
+    /** Returns the unaccepted quantity. Partial deposits never void excess. */
+    static long applyPartial(PersistentDataContainer raw, NetworkStorage.QuantumCache cache, long offered) {
+        return offered <= 0L ? 0L : deposit(raw, cache, offered, false);
+    }
+
+    private static long deposit(PersistentDataContainer raw, NetworkStorage.QuantumCache cache,
+                                long offered, boolean exact) {
         boolean primary = raw.has(NetworkStorage.AMOUNT);
         boolean alternate = raw.has(NetworkStorage.AMOUNT3);
         if (primary == alternate) {
-            return false;
+            return offered;
         }
         NamespacedKey key = primary ? NetworkStorage.AMOUNT : NetworkStorage.AMOUNT3;
         boolean legacy = raw.has(key, PersistentDataType.INTEGER);
@@ -21,30 +31,30 @@ final class PortableQuantumAmount {
         if (legacy) {
             Integer value = raw.get(key, PersistentDataType.INTEGER);
             if (value == null) {
-                return false;
+                return offered;
             }
             current = value.longValue();
         } else if (raw.has(key, PersistentDataType.LONG)) {
             Long value = raw.get(key, PersistentDataType.LONG);
             if (value == null) {
-                return false;
+                return offered;
             }
             current = value;
         } else {
-            return false;
+            return offered;
         }
         long limit = cache.getLimitLong();
         if (current != cache.getAmountLong() || current < 0L || limit < current || offered <= 0L) {
-            return false;
+            return offered;
         }
         long free = limit - current;
-        if (!cache.isVoidExcess() && offered > free) {
-            return false;
+        if (exact && !cache.isVoidExcess() && offered > free) {
+            return offered;
         }
         long after = current + Math.min(offered, free);
         if (legacy && after > Integer.MAX_VALUE) {
             // Do not silently upgrade or wrap a historical integer field.
-            return false;
+            return offered;
         }
         if (after != current) {
             if (legacy) {
@@ -54,6 +64,6 @@ final class PortableQuantumAmount {
             }
             cache.setAmount(after);
         }
-        return true;
+        return exact && cache.isVoidExcess() ? 0L : offered - (after - current);
     }
 }

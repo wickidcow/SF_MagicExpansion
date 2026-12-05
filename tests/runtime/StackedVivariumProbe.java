@@ -267,6 +267,31 @@ public final class StackedVivariumProbe extends JavaPlugin {
         before = stacked.serializeAsBytes();
         check(!NetworkStorage.storeExact(stacked, template, 1L), "Stacked portable item admitted");
         check(Arrays.equals(before, stacked.serializeAsBytes()), "Rejected stacked item changed bytes");
+
+        // The partial APIs used by ordinary vivariums must conserve leftovers
+        // and must not rebuild the original portable compound.
+        ItemStack partial = portable(template, 25L, false, true);
+        check(NetworkStorage.store(partial, template, 20L) == 5L,
+                "Partial long deposit did not return the exact excess");
+        check(Long.valueOf(25L).equals(rawPortable(partial).get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)),
+                "Partial deposit lost the original amount alias or stored count");
+        before = partial.serializeAsBytes();
+        ItemStack offered = template.clone();
+        offered.setAmount(3);
+        check(NetworkStorage.store(partial, offered) == 3L, "Full partial store voided excess");
+        check(Arrays.equals(before, partial.serializeAsBytes()), "Full partial store changed bytes");
+        check(offered.getAmount() == 3, "Partial store mutated its input");
+        ItemStack partialLegacy = portable(template, Long.MAX_VALUE, true, false);
+        before = partialLegacy.serializeAsBytes();
+        check(NetworkStorage.store(partialLegacy, template, Long.MAX_VALUE) == Long.MAX_VALUE,
+                "Unrepresentable partial integer deposit was admitted");
+        check(Arrays.equals(before, partialLegacy.serializeAsBytes()), "Partial integer refusal changed bytes");
+        check(NetworkStorage.store(partialLegacy, offered) == 0L, "Representable partial integer deposit rejected");
+        check(Integer.valueOf(13).equals(rawPortable(partialLegacy).get(NetworkStorage.AMOUNT3, PersistentDataType.INTEGER)),
+                "Partial integer deposit changed historical type or quantity");
+        before = stacked.serializeAsBytes();
+        check(NetworkStorage.store(stacked, offered) == 3L, "Partial store admitted stacked destination");
+        check(Arrays.equals(before, stacked.serializeAsBytes()), "Partial stack refusal changed bytes");
     }
 
     private Fixture createFixture(SlimefunItem item, Location location) {
