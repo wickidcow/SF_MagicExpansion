@@ -213,7 +213,7 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
     }
     protected void tick(Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
-        if (inv == null) {
+        if (inv == null || NetworkStorage.isQuantumOutputHeld(block.getLocation())) {
             return;
         }
 
@@ -396,8 +396,15 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
                                     removeCharge(block.getLocation(), getEnergyConsumption());
                                 }
                             } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
-                                if (NetworkStorage.storeToQuantumStorageBlockExact(
-                                        targetLocation, outItems, outAmount)) {
+                                final boolean accepted;
+                                try {
+                                    accepted = NetworkStorage.storeToQuantumStorageBlockExact(
+                                            targetLocation, outItems, outAmount);
+                                } catch (NetworkStorage.UncertainBlockDeposit failure) {
+                                    NetworkStorage.holdQuantumOutput(block.getLocation(), failure);
+                                    return;
+                                }
+                                if (accepted) {
                                     removeCharge(block.getLocation(), getEnergyConsumption());
                                 }
                             } else {

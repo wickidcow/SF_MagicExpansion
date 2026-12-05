@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import org.bukkit.Bukkit;
@@ -56,7 +57,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
                         + "normal_vivarium_split_output=single_energy_charge\n"
                         + "normal_vivarium_local_receipt=partial_and_zero\n"
                         + "normal_vivarium_malformed_storage=unchanged_local_fallback\n"
-                        + "normal_vivarium_cargo=bounded_cache_receipt_and_local_fallback\n");
+                        + "normal_vivarium_cargo=bounded_cache_receipt_and_local_fallback\n"
+                        + "live_network_quantum=partial_exact_void_and_source_hold\n");
             } catch (Throwable error) {
                 getLogger().log(Level.SEVERE, "STACKED_VIVARIUM_FATAL", error);
                 publish("STACKED_VIVARIUM_FAIL\nfatal=" + error + "\n");
@@ -475,6 +477,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check("90".equals(target.data().getData("item_count_0")), "Rejected cargo write replayed after cancellation");
             check(Arrays.equals(touchBefore, fixture.menu().getItemInSlot(50).serializeAsBytes()), "Cargo binding item changed");
 
+            verifyLiveNetworkQuantum(machine, fixture, location, template, touch, energy, initial);
+
             // Invoke the actual local receipt path against a native BlockMenu:
             // one bucket slot admits fewer than 64, a second attempt admits zero.
             resetOrdinaryOutput(fixture.menu(), true);
@@ -503,6 +507,94 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check(Arrays.equals(originalFish, fixture.menu().getItemInSlot(49).serializeAsBytes()), "Fish input changed");
         } finally {
             cleanup(location);
+        }
+    }
+
+    /** Native registered Networks storage, not the detached portable storage decoder. */
+    @SuppressWarnings("unchecked")
+    private void verifyLiveNetworkQuantum(SlimefunItem machine, Fixture source, Location sourceLocation,
+                                          ItemStack template, ItemStack originalTouch,
+                                          EnergyNetComponent energy, long initialCharge) {
+        SlimefunItem quantum = Slimefun.getRegistry().getAllSlimefunItems().stream()
+                .filter(NetworkStorage::isQuantumStorageBlock)
+                .sorted(java.util.Comparator.comparing(SlimefunItem::getId))
+                .findFirst().orElseThrow(() -> new IllegalStateException("No registered Networks Quantum Storage"));
+        Location destination = sourceLocation.clone().add(2, 0, 0);
+        Fixture target = createFixture(quantum, destination);
+        Map<Location, Object> caches = null;
+        Object cache = null;
+        try {
+            Class<?> type = quantum.getClass();
+            caches = (Map<Location, Object>) type.getMethod("getCaches").invoke(null);
+            check(quantum.getBlockTicker() != null, "Networks Quantum ticker missing");
+            quantum.getBlockTicker().tick(target.block(), quantum, target.data());
+            cache = caches.get(destination);
+            check(cache != null, "Native Networks cache was not initialized");
+            type.getMethod("setItem", BlockMenu.class, ItemStack.class, long.class)
+                    .invoke(null, target.menu(), template.clone(), 90L);
+            var amount = cache.getClass().getMethod("getAmountLong");
+            var limit = cache.getClass().getMethod("setLimit", long.class);
+            var voidMode = cache.getClass().getMethod("setVoidExcess", boolean.class);
+            limit.invoke(cache, 100L);
+            voidMode.invoke(cache, false);
+            check(((Number) amount.invoke(cache)).longValue() == 90L, "Native Quantum binding failed");
+
+            ItemStack touch = originalTouch.clone();
+            var meta = touch.getItemMeta();
+            meta.getPersistentDataContainer().set(
+                    new NamespacedKey(MagicExpansion.getInstance(), "touch_x"),
+                    PersistentDataType.INTEGER, destination.getBlockX());
+            meta.getPersistentDataContainer().set(
+                    new NamespacedKey(MagicExpansion.getInstance(), "touch_y"),
+                    PersistentDataType.INTEGER, destination.getBlockY());
+            meta.getPersistentDataContainer().set(
+                    new NamespacedKey(MagicExpansion.getInstance(), "touch_z"),
+                    PersistentDataType.INTEGER, destination.getBlockZ());
+            check(touch.setItemMeta(meta), "Native Quantum binding metadata rejected");
+            source.menu().replaceExistingItem(50, touch);
+            byte[] binding = source.menu().getItemInSlot(50).serializeAsBytes();
+            resetOrdinaryOutput(source.menu(), false);
+            energy.setCharge(sourceLocation, initialCharge, source.data());
+            machine.getBlockTicker().tick(source.block(), machine, source.data());
+            check(((Number) amount.invoke(cache)).longValue() == 100L, "Native Quantum partial receipt mismatch");
+            check("100".equals(target.data().getData("stored_amount")), "Native Quantum sync receipt missing");
+            check(ordinaryOutput(source.menu(), template) == 10, "Native Quantum local remainder mismatch");
+            check(energy.getChargeLong(sourceLocation, source.data())
+                    == initialCharge - FishOutputMachine.ENERGY_CONSUMPTION, "Native Quantum split energy mismatch");
+
+            check(!NetworkStorage.storeToQuantumStorageBlockExact(destination, template, 1L),
+                    "Full non-void Quantum accepted exact output");
+            check(((Number) amount.invoke(cache)).longValue() == 100L, "Full refusal changed amount");
+            long batch = (long) Integer.MAX_VALUE + 5L;
+            limit.invoke(cache, 100L + batch);
+            check(NetworkStorage.storeToQuantumStorageBlockExact(destination, template, batch),
+                    "Native Quantum long exact output failed");
+            check(((Number) amount.invoke(cache)).longValue() == 100L + batch, "Native Quantum long receipt truncated");
+            check(Long.toString(100L + batch).equals(target.data().getData("stored_amount")),
+                    "Native Quantum long sync receipt mismatch");
+            voidMode.invoke(cache, true);
+            check(NetworkStorage.storeToQuantumStorageBlockExact(destination, template, 20L),
+                    "Configured full void Quantum refused output");
+            check(((Number) amount.invoke(cache)).longValue() == 100L + batch, "Void mode exceeded capacity");
+            check(Arrays.equals(binding, source.menu().getItemInSlot(50).serializeAsBytes()),
+                    "Native Quantum binding changed");
+
+            // The additive marker simulates a persisted incident on this disposable
+            // source. It must halt the registered ticker before any new generation.
+            source.data().setData("magic_quantum_output_hold_v1", "disposable native hold fixture");
+            resetOrdinaryOutput(source.menu(), false);
+            energy.setCharge(sourceLocation, initialCharge, source.data());
+            machine.getBlockTicker().tick(source.block(), machine, source.data());
+            check(NetworkStorage.isQuantumOutputHeld(sourceLocation), "Source hold was ignored");
+            check(((Number) amount.invoke(cache)).longValue() == 100L + batch, "Held source replayed external output");
+            check(ordinaryOutput(source.menu(), template) == 0, "Held source fell back to local output");
+            check(energy.getChargeLong(sourceLocation, source.data()) == initialCharge, "Held source consumed energy");
+            getLogger().info("LIVE_QUANTUM_RECEIPT_PASS");
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Native Networks compatibility fixture failed", failure);
+        } finally {
+            if (caches != null && cache != null) caches.remove(destination, cache);
+            cleanup(destination);
         }
     }
 

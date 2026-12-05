@@ -198,7 +198,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
     }
     protected void tick(Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
-        if (inv == null) {
+        if (inv == null || NetworkStorage.isQuantumOutputHeld(block.getLocation())) {
             return;
         }
         // 电力标记：外部存储已扣电则输出槽回落时不再重复扣（防止存满回落时双重扣电）
@@ -330,7 +330,13 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
                                     }
                                 } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
                                     // 虚空之触绑定网络量子存储方块：直接存入该方块缓存
-                                    long leftover = NetworkStorage.storeToQuantumStorageBlock(targetLocation, outItems);
+                                    final long leftover;
+                                    try {
+                                        leftover = NetworkStorage.storeToQuantumStorageBlock(targetLocation, outItems);
+                                    } catch (NetworkStorage.UncertainBlockDeposit failure) {
+                                        NetworkStorage.holdQuantumOutput(block.getLocation(), failure);
+                                        return;
+                                    }
                                     if (leftover < outItems.getAmount()) {
                                         removeCharge(block.getLocation(), getEnergyConsumption());
                                         chargeTaken = true; // 外部存储已扣电
