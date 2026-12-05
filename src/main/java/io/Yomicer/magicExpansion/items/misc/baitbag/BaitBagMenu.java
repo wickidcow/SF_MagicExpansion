@@ -7,6 +7,8 @@ import io.Yomicer.magicExpansion.items.tools.VoidTouch;
 import io.Yomicer.magicExpansion.utils.NetworkStorage;
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.libraries.dough.protection.Interaction;
 import io.github.thebusybiscuit.slimefun4.libraries.dough.items.CustomItemStack;
 import io.github.thebusybiscuit.slimefun4.utils.ChestMenuUtils;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
@@ -38,6 +40,7 @@ import java.util.WeakHashMap;
 
 import static io.Yomicer.magicExpansion.core.MagicExpansionItems.FISHING_ROD_BETWEEN_WATER_CLOUD_REED;
 import static io.Yomicer.magicExpansion.utils.ColorGradient.getGradientName;
+import static io.Yomicer.magicExpansion.utils.ItemPermissionUtils.hasPermissionRe;
 import static io.Yomicer.magicExpansion.utils.ColorGradient.getGradientNameVer2;
 import static io.Yomicer.magicExpansion.utils.SameItemJudge.itemFromBase64;
 import static io.Yomicer.magicExpansion.utils.SameItemJudge.itemToBase64;
@@ -288,18 +291,27 @@ public final class BaitBagMenu {
         return new NamespacedKey(MagicExpansion.getInstance(), "baitbag_" + id + "_priority");
     }
 
-    /** 读取数量(long 存储, 兼容旧版 int 数据并自动迁移) */
+    /** Negative results mean malformed data; never reinterpret such a balance as empty. */
     public static long getAmount(ItemStack bag, BaitEntry entry) {
         if (bag == null || !bag.hasItemMeta()) return 0;
         PersistentDataContainer c = bag.getItemMeta().getPersistentDataContainer();
-        Long v = c.get(amountKey(entry.id()), PersistentDataType.LONG);
-        if (v != null) return Math.max(0L, v);
-        Integer old = c.get(amountKey(entry.id()), PersistentDataType.INTEGER);
-        return old == null ? 0L : Math.max(0L, old.longValue());
+        NamespacedKey key = amountKey(entry.id());
+        Long wide = c.has(key, PersistentDataType.LONG) ? c.get(key, PersistentDataType.LONG) : null;
+        Integer legacy = c.has(key, PersistentDataType.INTEGER) ? c.get(key, PersistentDataType.INTEGER) : null;
+        return BaitBagAmountMath.readStored(c.has(key), wide, legacy);
+    }
+
+    private static boolean hasReadableAmounts(ItemStack bag) {
+        for (BaitEntry entry : BAITS) {
+            if (getAmount(bag, entry) < 0) return false;
+        }
+        return true;
     }
 
     private static void setAmount(ItemStack bag, BaitEntry entry, long amount) {
-        if (amount < 0) amount = 0; // 溢出保护: 禁止负数
+        if (amount < 0 || getAmount(bag, entry) < 0) {
+            throw new IllegalStateException("Refusing to overwrite malformed Lure Bag balance");
+        }
         ItemMeta meta = bag.getItemMeta();
         meta.getPersistentDataContainer().set(amountKey(entry.id()), PersistentDataType.LONG, amount);
         bag.setItemMeta(meta);
@@ -345,36 +357,23 @@ public final class BaitBagMenu {
         return item != null && SlimefunItem.getByItem(item) instanceof BaitBag;
     }
 
-    private static int findBagSlot(Player player, ItemStack target) {
-        PlayerInventory inv = player.getInventory();
-        if (target != null) {
-            for (int i = 0; i < inv.getSize(); i++) {
-                ItemStack it = inv.getItem(i);
-                if (it != null && SlimefunUtils.isItemSimilar(it, target, true)) return i;
-            }
-        }
-        for (int i = 0; i < inv.getSize(); i++) {
-            if (isBaitBag(inv.getItem(i))) return i;
-        }
-        return -1;
-    }
-
     private static int findBagSlotById(Player player, String id) {
+        if (id == null || id.isBlank()) return -1;
         PlayerInventory inv = player.getInventory();
-        for (int i = 0; i < inv.getSize(); i++) {
-            ItemStack it = inv.getItem(i);
-            if (it != null && id.equals(getBagId(it))) return i;
-        }
-        return -1;
+        return BaitBagAdmission.uniqueSlot(inv.getSize(), slot -> {
+            ItemStack item = inv.getItem(slot);
+            return isBaitBag(item) && id.equals(getBagId(item));
+        });
     }
 
-    private static int findFreshBagSlot(Player player) {
-        PlayerInventory inv = player.getInventory();
-        for (int i = 0; i < inv.getSize(); i++) {
-            ItemStack it = inv.getItem(i);
-            if (isBaitBag(it) && getBagId(it) == null) return i;
-        }
-        return -1;
+    private static boolean canUseBag(Player player, int slot, ItemStack bag) {
+        if (!isBaitBag(bag) || bag.getAmount() != 1 || !hasReadableAmounts(bag)) return false;
+        String id = getBagId(bag);
+        boolean hasId = bag.hasItemMeta()
+                && bag.getItemMeta().getPersistentDataContainer().has(KEY_BAG_ID);
+        // An absent key is valid for a fresh/historical unbound bag. A present but
+        // unreadable key is not absent, and must not be replaced.
+        return !hasId || (id != null && !id.isBlank() && findBagSlotById(player, id) == slot);
     }
 
     private record ResolvedBag(int slot, ItemStack item) {
@@ -389,7 +388,8 @@ public final class BaitBagMenu {
             return null;
         }
         ItemStack item = player.getInventory().getItem(slot);
-        if (item == null || item.getAmount() != 1 || !isBaitBag(item) || !id.equals(getBagId(item))) {
+        if (item == null || item.getAmount() != 1 || !isBaitBag(item)
+                || !id.equals(getBagId(item)) || !hasReadableAmounts(item)) {
             return null;
         }
         return new ResolvedBag(slot, item);
@@ -397,7 +397,9 @@ public final class BaitBagMenu {
 
     private static String getBagId(ItemStack bag) {
         if (bag == null || !bag.hasItemMeta()) return null;
-        return bag.getItemMeta().getPersistentDataContainer().get(KEY_BAG_ID, PersistentDataType.STRING);
+        PersistentDataContainer container = bag.getItemMeta().getPersistentDataContainer();
+        return container.has(KEY_BAG_ID, PersistentDataType.STRING)
+                ? container.get(KEY_BAG_ID, PersistentDataType.STRING) : null;
     }
 
     private static void setBagId(ItemStack bag, String id) {
@@ -417,7 +419,7 @@ public final class BaitBagMenu {
         // 主手 → 副手 → 快捷栏(左到右) → 背包(上到下,左到右), 只消耗第一个有可用鱼饵的袋子
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
 
             List<BaitEntry> candidates = new ArrayList<>();
             for (BaitEntry entry : BAITS) {
@@ -449,7 +451,7 @@ public final class BaitBagMenu {
     public static String peekFromBag(Player player, Set<String> supportedKeys) {
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
 
             List<BaitEntry> candidates = new ArrayList<>();
             for (BaitEntry entry : BAITS) {
@@ -477,7 +479,7 @@ public final class BaitBagMenu {
     public static boolean consumeFromBagByKey(Player player, String key) {
         for (int slot : bagSlotsInOrder(player)) {
             ItemStack bag = player.getInventory().getItem(slot);
-            if (!isBaitBag(bag)) continue;
+            if (!canUseBag(player, slot, bag)) continue;
             for (BaitEntry entry : BAITS) {
                 if (!entry.key().equals(key)) continue;
                 long amount = getAmount(bag, entry);
@@ -535,45 +537,35 @@ public final class BaitBagMenu {
         }
 
         String bagId = getBagId(bag);
-        int slot = bagId != null ? findBagSlotById(player, bagId) : -1;
-
-        // On first open, prefer the actual hand that triggered the event. This avoids
-        // assigning a new bag UUID to some other identical fresh bag in the inventory.
-        if (slot < 0 && preferredSlot >= 0 && preferredSlot < player.getInventory().getSize()) {
-            ItemStack preferred = player.getInventory().getItem(preferredSlot);
-            if (preferred != null
-                    && preferred.getAmount() == 1
-                    && isBaitBag(preferred)
-                    && getBagId(preferred) == null
-                    && SlimefunUtils.isItemSimilar(preferred, bag, true)) {
-                slot = preferredSlot;
+        PlayerInventory inventory = player.getInventory();
+        int slot;
+        ItemStack current;
+        if (preferredSlot >= 0) {
+            // The event identifies one physical hand. Never fall back to another
+            // similar bag if that hand changed, or if two bags share an identity.
+            if (preferredSlot >= inventory.getSize()) return;
+            slot = preferredSlot;
+            current = inventory.getItem(slot);
+            if (!bag.equals(current) || !canUseBag(player, slot, current)) {
+                player.sendMessage(getGradientNameVer2("The Lure Bag is not in your inventory or its identity is ambiguous."));
+                return;
             }
-        }
-
-        if (slot < 0) {
-            slot = findFreshBagSlot(player);
-        }
-        if (slot < 0) {
-            slot = findBagSlot(player, bag);
-        }
-        if (slot < 0) {
-            player.sendMessage(getGradientNameVer2("The Lure Bag is not in your inventory."));
-            return;
-        }
-
-        ItemStack current = player.getInventory().getItem(slot);
-        if (current == null || current.getAmount() != 1 || !isBaitBag(current)) {
-            player.sendMessage(getGradientNameVer2(
-                    "Separate Lure Bags into single items before opening them."));
-            return;
+        } else {
+            ResolvedBag resolved = resolveBag(player, bagId);
+            if (resolved == null) {
+                player.sendMessage(getGradientNameVer2("The Lure Bag moved or is no longer available."));
+                return;
+            }
+            slot = resolved.slot();
+            current = resolved.item();
         }
         if (bagId == null) {
             setBagId(current, UUID.randomUUID().toString());
-            player.getInventory().setItem(slot, current);
+            inventory.setItem(slot, current);
             bagId = getBagId(current);
         }
-        if (bagId == null) {
-            player.sendMessage(getGradientNameVer2("Could not assign a Lure Bag identity."));
+        if (bagId == null || !canUseBag(player, slot, current)) {
+            player.sendMessage(getGradientNameVer2("Could not assign a unique Lure Bag identity."));
             return;
         }
         final String activeBagId = bagId;
@@ -653,9 +645,10 @@ public final class BaitBagMenu {
             ResolvedBag resolved = resolveBag(p, activeBagId);
             if (resolved == null) {
                 p.sendMessage(getGradientNameVer2("The Lure Bag moved or is no longer available."));
-                return true;
+                // A stale shift-click must not move a physical item into the display inventory.
+                return false;
             }
-            if (getInputItem(resolved.item()) != null) return true;
+            if (hasInputPayload(resolved.item())) return false;
             fastInputFromInventory(p, menu, resolved.item(), resolved.slot(), it, s);
             return false;
         });
@@ -872,6 +865,10 @@ public final class BaitBagMenu {
     private static void handleInput(Player player, ChestMenu menu, ItemStack bag, int bagSlot, me.mrCookieSlime.CSCoreLibPlugin.general.Inventory.ClickAction action) {
         ItemStack cursor = player.getItemOnCursor();
         ItemStack stored = getInputItem(bag);
+        if (stored == null && hasInputPayload(bag)) {
+            player.sendMessage(getGradientNameVer2("Stored input cannot be read; its original data has been preserved."));
+            return;
+        }
 
         // Shift+点击: 槽内物品移到背包
         if (action.isShiftClicked()) {
@@ -907,6 +904,9 @@ public final class BaitBagMenu {
     /** Put an item into the persistent input. Returns any unaccepted remainder. */
     private static ItemStack placeIntoInput(
             Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack item) {
+        if (!BaitBagAdmission.canInsert(hasInputPayload(bag), isBaitBag(item))) {
+            return item.clone();
+        }
         BaitEntry direct = matchBait(item);
         if (direct != null) {
             BaitBagAmountMath.Transfer transfer =
@@ -929,10 +929,18 @@ public final class BaitBagMenu {
             return remainder;
         }
 
+        // A portable container's metadata describes one physical item, not a stack.
+        // Reject ambiguous stacked sources before touching the cursor/inventory or bag.
+        SlimefunItem sourceType = SlimefunItem.getByItem(item);
+        if (item.getAmount() != 1 && (sourceType instanceof CargoFragment
+                || sourceType instanceof VoidTouch || hasQuantumPayload(item))) {
+            return item.clone();
+        }
+
         // Other supported source items persist in the bag input slot.
         setInputItem(bag, item.clone());
         player.getInventory().setItem(bagSlot, bag);
-        processInputSource(player, menu, bag, bagSlot, item);
+        processInputSource(player, menu, bag, bagSlot, item.clone());
         refreshInputSlot(menu, bag);
         return null;
     }
@@ -940,8 +948,12 @@ public final class BaitBagMenu {
     /** Shift+left-click an inventory item into the input without losing overflow. */
     private static void fastInputFromInventory(
             Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack item, int invSlot) {
-        ItemStack remainder = placeIntoInput(player, menu, bag, bagSlot, item);
-        player.getInventory().setItem(invSlot, remainder);
+        PlayerInventory inventory = player.getInventory();
+        if (!BaitBagAdmission.canShift(bagSlot, invSlot, inventory.getSize())) return;
+        ItemStack current = inventory.getItem(invSlot);
+        if (!item.equals(current) || isBaitBag(current) || hasInputPayload(bag)) return;
+        ItemStack remainder = placeIntoInput(player, menu, bag, bagSlot, current);
+        inventory.setItem(invSlot, remainder);
     }
 
     /** 处理输入槽内持久化的来源物品(以太秘匣/量子存储/虚空之触) */
@@ -950,13 +962,24 @@ public final class BaitBagMenu {
 
         // ① 以太秘匣(CargoFragment)
         if (sf instanceof CargoFragment) {
+            if (source.getAmount() != 1) return;
             ItemMeta meta = source.getItemMeta();
-            String json = meta == null ? null : meta.getPersistentDataContainer().get(KEY_FRAGMENT_ITEM, PersistentDataType.STRING);
-            Integer fragAmount = meta == null ? null : meta.getPersistentDataContainer().get(KEY_FRAGMENT_AMOUNT, PersistentDataType.INTEGER);
+            if (meta == null) return;
+            PersistentDataContainer raw = meta.getPersistentDataContainer();
+            if (!raw.has(KEY_FRAGMENT_ITEM, PersistentDataType.STRING)
+                    || !raw.has(KEY_FRAGMENT_AMOUNT, PersistentDataType.INTEGER)) return;
+            String json = raw.get(KEY_FRAGMENT_ITEM, PersistentDataType.STRING);
+            Integer fragAmount = raw.get(KEY_FRAGMENT_AMOUNT, PersistentDataType.INTEGER);
             if (json != null && fragAmount != null && fragAmount > 0) {
-                BaitEntry fragBait = matchBait(itemFromBase64(json));
+                BaitEntry fragBait;
+                try {
+                    fragBait = matchBait(itemFromBase64(json));
+                } catch (IllegalArgumentException | ClassCastException malformed) {
+                    return; // Keep the original stored input unchanged.
+                }
                 if (fragBait != null) {
                     long cur = getAmount(bag, fragBait);
+                    if (cur < 0) return;
                     long free = Long.MAX_VALUE - cur;
                     int take = (int) Math.min(fragAmount, free);
                     if (take <= 0) return;
@@ -980,29 +1003,9 @@ public final class BaitBagMenu {
             return;
         }
 
-        // ② 量子存储物品
-        if (NetworkStorage.isQuantumStorageItem(source)) {
-            ItemMeta meta = source.getItemMeta();
-            NetworkStorage.QuantumCache qc = NetworkStorage.getQuantumCache(meta);
-            if (qc == null || qc.getItemStack() == null) return;
-            BaitEntry qBait = matchBait(qc.getItemStack());
-            if (qBait == null) return;
-            long bagAmount = getAmount(bag, qBait);
-            long take = Math.min(qc.getAmountLong(), Long.MAX_VALUE - bagAmount);
-            if (take <= 0) return;
-            setAmount(bag, qBait, bagAmount + take);
-            qc.setAmount(qc.getAmountLong() - take);
-            NamespacedKey storageKey = findQuantumKey(meta);
-            if (storageKey != null) {
-                NetworkStorage.setCustom(meta, storageKey, NetworkStorage.QUANTUM_STORAGE_TYPE, qc);
-                NetworkStorage.refreshLore(meta, qc);
-            }
-            source.setItemMeta(meta);
-            // 更新输入槽内保存的量子存储物品(已扣减)
-            setInputItem(bag, source);
-            player.getInventory().setItem(bagSlot, bag);
-            player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
-            refreshBaitSlot(menu, bag, qBait);
+        // ② Portable Quantum Storage: stage both balances in one detached bag meta.
+        if (hasQuantumPayload(source)) {
+            withdrawPortable(player, menu, bag, bagSlot, source);
             return;
         }
 
@@ -1010,6 +1013,95 @@ public final class BaitBagMenu {
         if (sf instanceof VoidTouch) {
             handleVoidTouchInput(player, menu, bag, bagSlot, source);
         }
+    }
+
+    /**
+     * The stored input and lure balance live in the same bag metadata. Prepare
+     * both on detached copies, and commit the completed metadata only once.
+     * This does not make the outer player/cursor transaction crash-atomic.
+     */
+    private static void withdrawPortable(Player player, ChestMenu menu, ItemStack bag,
+                                         int bagSlot, ItemStack source) {
+        if (source.getAmount() != 1 || !source.equals(getInputItem(bag))) return;
+        ItemStack replacement = source.clone();
+        ItemMeta sourceMeta = replacement.getItemMeta();
+        ItemMeta bagMeta = bag.getItemMeta();
+        if (sourceMeta == null || bagMeta == null) return;
+        NamespacedKey storageKey = findQuantumKey(sourceMeta);
+        if (storageKey == null) return;
+
+        BaitEntry bait;
+        try {
+            PersistentDataContainer holder = sourceMeta.getPersistentDataContainer();
+            PersistentDataContainer raw = holder.get(storageKey, PersistentDataType.TAG_CONTAINER);
+            NetworkStorage.QuantumCache cache = NetworkStorage.getCustom(
+                    sourceMeta, storageKey, NetworkStorage.QUANTUM_STORAGE_TYPE);
+            if (raw == null || cache == null || cache.getItemStack() == null) return;
+            bait = matchBait(cache.getItemStack());
+            if (bait == null) return;
+
+            boolean primary = raw.has(NetworkStorage.AMOUNT);
+            boolean alternate = raw.has(NetworkStorage.AMOUNT3);
+            if (primary == alternate) return;
+            NamespacedKey quantityKey = primary ? NetworkStorage.AMOUNT : NetworkStorage.AMOUNT3;
+            boolean legacySource = raw.has(quantityKey, PersistentDataType.INTEGER);
+            long available = readTypedBalance(raw, quantityKey);
+            if (available != cache.getAmountLong()) return;
+
+            PersistentDataContainer bagData = bagMeta.getPersistentDataContainer();
+            NamespacedKey destinationKey = amountKey(bait.id());
+            boolean legacyDestination = bagData.has(destinationKey, PersistentDataType.INTEGER);
+            long stored = readTypedBalance(bagData, destinationKey);
+            var plan = BaitBagAmountMath.planPortable(stored, legacyDestination, available,
+                    cache.getLimitLong(), legacySource);
+            if (plan == null) return;
+
+            // Update only the original typed quantity, never reserialize QuantumCache.
+            if (legacySource) {
+                raw.set(quantityKey, PersistentDataType.INTEGER, Math.toIntExact(plan.remaining()));
+            } else {
+                raw.set(quantityKey, PersistentDataType.LONG, plan.remaining());
+            }
+            holder.set(storageKey, PersistentDataType.TAG_CONTAINER, raw);
+
+            // Update only an unambiguous existing English quantity line. Unknown
+            // historical/localized lore stays intact rather than being truncated.
+            List<String> lore = sourceMeta.getLore();
+            if (lore != null) {
+                String oldLine = "§eAmount: §f" + available;
+                int index = lore.indexOf(oldLine);
+                if (index >= 0 && index == lore.lastIndexOf(oldLine)) {
+                    List<String> updated = new ArrayList<>(lore);
+                    updated.set(index, "§eAmount: §f" + plan.remaining());
+                    sourceMeta.setLore(updated);
+                }
+            }
+            if (!replacement.setItemMeta(sourceMeta)) return;
+            String encoded = itemToBase64(replacement);
+            if (encoded == null || !replacement.equals(itemFromBase64(encoded))) return;
+
+            // Both fields are prepared in the same detached ItemMeta. Preserve an
+            // existing integer destination; an absent amount starts as LONG.
+            if (legacyDestination) {
+                bagData.set(destinationKey, PersistentDataType.INTEGER, Math.toIntExact(plan.stored()));
+            } else {
+                bagData.set(destinationKey, PersistentDataType.LONG, plan.stored());
+            }
+            bagData.set(KEY_INPUT_ITEM, PersistentDataType.STRING, encoded);
+        } catch (IllegalArgumentException | ClassCastException malformed) {
+            return; // The existing bag and stored input have not been modified.
+        }
+        // Verify the physical bag again before committing the staged metadata.
+        if (!bag.equals(player.getInventory().getItem(bagSlot)) || !bag.setItemMeta(bagMeta)) return;
+        player.getInventory().setItem(bagSlot, bag);
+        player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
+        refreshBaitSlot(menu, bag, bait);
+    }
+
+    private static long readTypedBalance(PersistentDataContainer raw, NamespacedKey key) {
+        Long wide = raw.has(key, PersistentDataType.LONG) ? raw.get(key, PersistentDataType.LONG) : null;
+        Integer legacy = raw.has(key, PersistentDataType.INTEGER) ? raw.get(key, PersistentDataType.INTEGER) : null;
+        return BaitBagAmountMath.readStored(raw.has(key), wide, legacy);
     }
 
     /** 鱼饵存储槽位映射(当前页动态构建, 分页后只定位本页已显示的鱼饵) */
@@ -1034,11 +1126,24 @@ public final class BaitBagMenu {
         menu.replaceExistingItem(INPUT_SLOT, input == null ? new ItemStack(Material.AIR) : input);
     }
 
+    private static boolean hasInputPayload(ItemStack bag) {
+        return bag != null && bag.hasItemMeta()
+                && bag.getItemMeta().getPersistentDataContainer().has(KEY_INPUT_ITEM);
+    }
+
     private static ItemStack getInputItem(ItemStack bag) {
         if (bag == null || !bag.hasItemMeta()) return null;
-        String json = bag.getItemMeta().getPersistentDataContainer().get(KEY_INPUT_ITEM, PersistentDataType.STRING);
+        PersistentDataContainer container = bag.getItemMeta().getPersistentDataContainer();
+        if (!container.has(KEY_INPUT_ITEM, PersistentDataType.STRING)) return null;
+        String json = container.get(KEY_INPUT_ITEM, PersistentDataType.STRING);
         if (json == null || json.isEmpty()) return null;
-        return itemFromBase64(json);
+        try {
+            ItemStack item = itemFromBase64(json);
+            return item == null || item.getType().isAir() || item.getAmount() <= 0 ? null : item;
+        } catch (IllegalArgumentException | ClassCastException unreadable) {
+            // The raw key is left untouched. All admission paths refuse replacement.
+            return null;
+        }
     }
 
     private static void setInputItem(ItemStack bag, ItemStack item) {
@@ -1052,6 +1157,8 @@ public final class BaitBagMenu {
     }
 
     private static void handleVoidTouchInput(Player player, ChestMenu menu, ItemStack bag, int bagSlot, ItemStack voidTouch) {
+        // The reflective storage API is not region-transactional. Do not invoke it off the Paper main thread.
+        if (!Bukkit.isPrimaryThread() || voidTouch.getAmount() != 1 || !hasPermissionRe(player)) return;
         ItemMeta meta = voidTouch.getItemMeta();
         if (meta == null) return;
         var container = meta.getPersistentDataContainer();
@@ -1067,12 +1174,15 @@ public final class BaitBagMenu {
                 container.get(KEY_X, PersistentDataType.INTEGER),
                 container.get(KEY_Y, PersistentDataType.INTEGER),
                 container.get(KEY_Z, PersistentDataType.INTEGER));
-        SlimefunItem targetSf = StorageCacheUtils.getSlimefunItem(target);
-        if (targetSf == null || !NetworkStorage.isQuantumStorageBlock(targetSf)) {
-            return;
-        }
-
         try {
+            Location playerLocation = player.getLocation();
+            if (!world.equals(playerLocation.getWorld()) || target.distanceSquared(playerLocation) > 250.0 * 250.0
+                    || !world.isChunkLoaded(target.getBlockX() >> 4, target.getBlockZ() >> 4)
+                    || !Slimefun.getProtectionManager().hasPermission(player, target, Interaction.INTERACT_BLOCK)) {
+                return;
+            }
+            SlimefunItem targetSf = StorageCacheUtils.getSlimefunItem(target);
+            if (targetSf == null || !NetworkStorage.isQuantumStorageBlock(targetSf)) return;
             Class<?> cls = Class.forName(QUANTUM_STORAGE_BLOCK_CLASS);
             Object cache = ((Map<?, ?>) cls.getMethod("getCaches").invoke(null)).get(target);
             if (cache == null) {
@@ -1085,17 +1195,29 @@ public final class BaitBagMenu {
             }
             long amount = ((Number) cache.getClass().getMethod("getAmount").invoke(cache)).longValue();
             long bagAmount = getAmount(bag, vBait);
-            long take = Math.min(amount, Long.MAX_VALUE - bagAmount);
-            if (take <= 0) return;
+            java.lang.reflect.Method setter;
+            boolean longSetter;
             try {
-                cache.getClass().getMethod("setAmount", long.class).invoke(cache, amount - take);
+                setter = cache.getClass().getMethod("setAmount", long.class);
+                longSetter = true;
             } catch (NoSuchMethodException e) {
-                cache.getClass().getMethod("setAmount", int.class).invoke(cache, (int) (amount - take));
+                setter = cache.getClass().getMethod("setAmount", int.class);
+                longSetter = false;
             }
-            cls.getMethod("syncBlock", Location.class, cache.getClass()).invoke(null, target, cache);
+            BaitBagAmountMath.ExternalTransfer transfer =
+                    BaitBagAmountMath.planExternal(bagAmount, amount, longSetter);
+            if (transfer == null) return;
+            // Resolve every reflective method before debiting the source.
+            java.lang.reflect.Method sync = cls.getMethod("syncBlock", Location.class, cache.getClass());
+            if (longSetter) {
+                setter.invoke(cache, transfer.remaining());
+            } else {
+                setter.invoke(cache, Math.toIntExact(transfer.remaining()));
+            }
+            sync.invoke(null, target, cache);
 
-            setAmount(bag, vBait, getAmount(bag, vBait) + take);
-            player.setItemOnCursor(null);
+            setAmount(bag, vBait, transfer.stored());
+            // The outer cursor/shift handler owns the physical source slot. Never clear the cursor here.
             player.getInventory().setItem(bagSlot, bag);
             player.sendMessage(getGradientNameVer2("Lure withdrawn from Quantum Storage."));
             refreshBaitSlot(menu, bag, vBait);
@@ -1120,19 +1242,24 @@ public final class BaitBagMenu {
         return null;
     }
 
+    private static boolean hasQuantumPayload(ItemStack item) {
+        if (!item.hasItemMeta()) return false;
+        PersistentDataContainer raw = item.getItemMeta().getPersistentDataContainer();
+        return raw.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE)
+                || raw.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE2)
+                || raw.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE3);
+    }
+
     /** 兼容官方/中文/新版三种量子存储 key */
     private static NamespacedKey findQuantumKey(ItemMeta meta) {
         if (meta == null) return null;
         var container = meta.getPersistentDataContainer();
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE;
-        }
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE2, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE2;
-        }
-        if (container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, NetworkStorage.QUANTUM_STORAGE_TYPE)) {
-            return NetworkStorage.QUANTUM_STORAGE_INSTANCE3;
-        }
-        return null;
+        // INSTANCE and INSTANCE2 have the same historical "networks" namespace.
+        boolean primary = container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE);
+        boolean alternate = container.has(NetworkStorage.QUANTUM_STORAGE_INSTANCE3);
+        if (primary == alternate) return null;
+        NamespacedKey key = primary ? NetworkStorage.QUANTUM_STORAGE_INSTANCE
+                : NetworkStorage.QUANTUM_STORAGE_INSTANCE3;
+        return container.has(key, PersistentDataType.TAG_CONTAINER) ? key : null;
     }
 }
