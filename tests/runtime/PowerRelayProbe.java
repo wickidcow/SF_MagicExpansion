@@ -29,7 +29,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Real-server Power Card input/output relay conservation checks. */
 public final class PowerRelayProbe extends JavaPlugin {
-    private final List<Chunk> heldChunks = new ArrayList<>();
+    private final FixtureChunkTickets tickets = new FixtureChunkTickets(this);
 
     @Override
     public void onEnable() {
@@ -46,9 +46,7 @@ public final class PowerRelayProbe extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        for (Chunk chunk : heldChunks) {
-            chunk.removePluginChunkTicket(this);
-        }
+        tickets.close();
     }
 
     private void runProbe() {
@@ -69,6 +67,8 @@ public final class PowerRelayProbe extends JavaPlugin {
             failures.add("output relay: " + error.getClass().getSimpleName() + ": " + error.getMessage());
         }
 
+        tickets.assertEmpty();
+        getLogger().info("FIXTURE_TICKETS_RELEASED");
         StringBuilder result = new StringBuilder();
         result.append(failures.isEmpty() ? "POWER_RELAY_PASS\n" : "POWER_RELAY_FAIL\n");
         result.append("passed=").append(passes.size()).append('\n');
@@ -180,9 +180,7 @@ public final class PowerRelayProbe extends JavaPlugin {
     private Fixture createFixture(SlimefunItem item, Location location) {
         World world = location.getWorld();
         check(world != null, "Fixture world is null");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
         blocks.getChunkData(chunk);
@@ -203,8 +201,9 @@ public final class PowerRelayProbe extends JavaPlugin {
             Slimefun.getTickerTask().resumeMachineTicker(location);
             Slimefun.getDatabaseManager().getBlockDataController().removeBlockData(location);
             location.getBlock().setType(Material.AIR, false);
+            tickets.release(location);
         } catch (Throwable error) {
-            getLogger().log(Level.WARNING, "Power relay fixture cleanup failed at " + location, error);
+            throw new IllegalStateException("Power relay fixture cleanup failed at " + location, error);
         }
     }
 

@@ -463,8 +463,14 @@ public final class NetworkStorage {
         if (item == null || item.getType().isAir() || !item.hasItemMeta()) {
             return false;
         }
-        QuantumCache cache = getQuantumCache(item.getItemMeta());
-        return cache != null && cache.getItemStack() != null && !cache.getItemStack().getType().isAir();
+        try {
+            QuantumCache cache = getQuantumCache(item.getItemMeta());
+            return cache != null && cache.getItemStack() != null && !cache.getItemStack().getType().isAir();
+        } catch (IllegalArgumentException invalidData) {
+            // Historical or corrupt typed data must not abort the machine ticker.
+            // The caller can use local output without rewriting the storage item.
+            return false;
+        }
     }
 
     /**
@@ -633,43 +639,7 @@ public final class NetworkStorage {
      * @return 未能存入的剩余数量；0 表示全部存入成功
      */
     public static long store(@NotNull ItemStack storageItem, @NotNull ItemStack output) {
-        if (!storageItem.hasItemMeta()) {
-            return output.getAmount();
-        }
-        ItemMeta meta = storageItem.getItemMeta();
-        NamespacedKey key = findStorageKey(meta);
-        if (key == null) {
-            return output.getAmount();
-        }
-        QuantumCache cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
-        if (cache == null || cache.getItemStack() == null) {
-            return output.getAmount();
-        }
-        // 物品类型不一致时无法存入
-        if (!SlimefunUtils.isItemSimilar(output, cache.getItemStack(), true)) {
-            return output.getAmount();
-        }
-
-        long stored = cache.getAmountLong();
-        long limit = cache.getLimitLong();
-
-        // 最大值保护：剩余空间不为负数
-        long remaining = limit > stored ? limit - stored : 0L;
-        // 数据溢出保护：单次最多存入 output 数量 / 剩余空间，且不超过 int 上限（increaseAmount 只接受 int）
-        long toAdd = Math.min(output.getAmount(), remaining);
-        if (toAdd > Integer.MAX_VALUE) {
-            toAdd = Integer.MAX_VALUE;
-        }
-        if (toAdd <= 0) {
-            return output.getAmount();
-        }
-
-        cache.increaseAmount((int) toAdd);
-        setCustom(meta, key, QUANTUM_STORAGE_TYPE, cache);
-        refreshLore(meta, cache);
-        storageItem.setItemMeta(meta);
-
-        return output.getAmount() - toAdd;
+        return store(storageItem, output, output.getAmount());
     }
 
     /**
@@ -686,43 +656,10 @@ public final class NetworkStorage {
      * @return 未能存入的剩余数量；0 表示全部存入成功
      */
     public static long store(@NotNull ItemStack storageItem, @NotNull ItemStack prototype, long outputAmount) {
-        if (outputAmount <= 0) {
-            return 0;
+        if (outputAmount <= 0L) {
+            return 0L;
         }
-        if (!storageItem.hasItemMeta()) {
-            return outputAmount;
-        }
-        ItemMeta meta = storageItem.getItemMeta();
-        NamespacedKey key = findStorageKey(meta);
-        if (key == null) {
-            return outputAmount;
-        }
-        QuantumCache cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
-        if (cache == null || cache.getItemStack() == null) {
-            return outputAmount;
-        }
-        // 物品类型不一致时无法存入
-        if (!SlimefunUtils.isItemSimilar(prototype, cache.getItemStack(), true)) {
-            return outputAmount;
-        }
-
-        long stored = cache.getAmountLong();
-        long limit = cache.getLimitLong();
-
-        // 最大值保护：剩余空间不为负数
-        long remaining = limit > stored ? limit - stored : 0L;
-        // 只写入剩余空间以内的数量
-        long toAdd = Math.min(outputAmount, remaining);
-        if (toAdd <= 0) {
-            return outputAmount;
-        }
-
-        cache.increaseAmount(toAdd);
-        setCustom(meta, key, QUANTUM_STORAGE_TYPE, cache);
-        refreshLore(meta, cache);
-        storageItem.setItemMeta(meta);
-
-        return outputAmount - toAdd;
+        return depositPortable(storageItem, prototype, outputAmount, false);
     }
 
     /**
@@ -731,42 +668,54 @@ public final class NetworkStorage {
      */
     public static boolean storeExact(
             @NotNull ItemStack storageItem, @NotNull ItemStack prototype, long outputAmount) {
-        if (outputAmount <= 0L || !storageItem.hasItemMeta()) {
-            return false;
+        return outputAmount > 0L && depositPortable(storageItem, prototype, outputAmount, true) == 0L;
+    }
+
+    /** Only report accepted output after detached metadata is committed to the stack. */
+    private static long depositPortable(ItemStack storageItem, ItemStack prototype, long outputAmount, boolean exact) {
+        if (storageItem.getAmount() != 1 || !storageItem.hasItemMeta()) {
+            return outputAmount;
         }
 
+        // ItemMeta is detached from the live stack. Preserve the original compound
+        // and its unknown fields rather than serializing a reduced QuantumCache.
         ItemMeta meta = storageItem.getItemMeta();
-        NamespacedKey key = findStorageKey(meta);
-        if (key == null) {
-            return false;
+        PersistentDataContainer holder = meta.getPersistentDataContainer();
+        boolean primary = holder.has(QUANTUM_STORAGE_INSTANCE);
+        boolean alternate = holder.has(QUANTUM_STORAGE_INSTANCE3);
+        if (primary == alternate) {
+            return outputAmount;
         }
-
-        QuantumCache cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
-        if (cache == null
+        NamespacedKey key = primary ? QUANTUM_STORAGE_INSTANCE : QUANTUM_STORAGE_INSTANCE3;
+        if (!holder.has(key, PersistentDataType.TAG_CONTAINER)) {
+            return outputAmount;
+        }
+        final PersistentDataContainer raw;
+        final QuantumCache cache;
+        try {
+            raw = holder.get(key, PersistentDataType.TAG_CONTAINER);
+            cache = getCustom(meta, key, QUANTUM_STORAGE_TYPE);
+        } catch (IllegalArgumentException invalidData) {
+            return outputAmount;
+        }
+        if (raw == null || cache == null
                 || cache.getItemStack() == null
                 || !SlimefunUtils.isItemSimilar(prototype, cache.getItemStack(), true)) {
-            return false;
+            return outputAmount;
         }
 
         synchronized (cache) {
-            long stored = cache.getAmountLong();
-            long limit = cache.getLimitLong();
-            if (stored < 0L || limit < stored) {
-                return false;
+            long before = cache.getAmountLong();
+            long leftover = exact
+                    ? (PortableQuantumAmount.apply(raw, cache, outputAmount) ? 0L : outputAmount)
+                    : PortableQuantumAmount.applyPartial(raw, cache, outputAmount);
+            // A full void-enabled exact deposit accepts the batch without a write.
+            if (cache.getAmountLong() == before) {
+                return leftover;
             }
-            if (!cache.isVoidExcess() && outputAmount > limit - stored) {
-                return false;
-            }
-
-            long leftover = cache.increaseAmount(outputAmount);
-            if (leftover != 0L) {
-                return false;
-            }
-
-            setCustom(meta, key, QUANTUM_STORAGE_TYPE, cache);
+            holder.set(key, PersistentDataType.TAG_CONTAINER, raw);
             refreshLore(meta, cache);
-            storageItem.setItemMeta(meta);
-            return true;
+            return storageItem.setItemMeta(meta) ? leftover : outputAmount;
         }
     }
 

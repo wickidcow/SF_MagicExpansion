@@ -470,10 +470,11 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
         }
 
         SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
-        if (data == null || !hasStoredItem(data, item)) {
+        if (data == null) {
             return false;
         }
 
+        // Admission and the count check belong to the same guarded scan.
         return FishOutputMachine.storeItemToExistingSlotCachedLongExact(
                 data, item, amountToStore);
     }
