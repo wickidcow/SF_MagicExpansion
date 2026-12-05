@@ -67,8 +67,11 @@ for required in (
     "426d9a6bcd9f2085c0483ff8880ec8819e602b4a",
     "15906233899",
     "15913101486",
-    "15946471719",
-    "4442b873f54e2041bb787fa21d41ca9c91150d67",
+    "15951089274",
+    "47563402699",
+    "8837c5298c14f20cc9da1a207c84b6d571d4dddd",
+    "SF_Networks1.0.71.jar",
+    "00c76b3b01052b1ae9b470aa177b7dd93703b8c3dbe6d61ab0e6654ca2c92ddf",
     "scripts/prepare_current_pair.py",
     "R160_PAIR_PREPARATION_PASS",
 ):
