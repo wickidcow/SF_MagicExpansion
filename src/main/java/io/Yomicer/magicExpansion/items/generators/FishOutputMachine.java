@@ -266,7 +266,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
             inv.addItem(48, new CustomItemStack(doGlow(Material.SOUL_LANTERN), getGradientName("⚡ Machine Running ⚡"),
                             getGradientName("Production continues while external storage has capacity."),
                             getGradientName("Current Output: ")+ ItemStackHelper.getDisplayName(outItems),
-                            getGradientName("Current Rate: ")+ "§r" +getRandomGradientName(calculateRealAmount(outItems) + " items/tick")),
+                            getGradientName("Current Rate: ")+ "§r" +getRandomGradientName(outItems.getAmount() + " items/tick")),
                     (player1, slot, item, action) -> false);
         } else {
             if (inv != null && inv.hasViewer()) {
@@ -352,7 +352,9 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
             }
             if (outItems.getAmount() > 0) {
                 pushAllItems(inv, outItems, getOutputSlots());
-                removeCharge(block.getLocation(), getEnergyConsumption());
+                if (!chargeTaken) {
+                    removeCharge(block.getLocation(), getEnergyConsumption());
+                }
             }
         }
 
@@ -574,21 +576,6 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
     }
 
     private static final int MAX_STORED_ITEMS = 1145; // 最多支持 18 种不同物品
-
-    private int calculateRealAmount(ItemStack item) {
-        int totalAmount = item.getAmount(); // 这就是原始总数量
-        int maxStackSize = 64;
-        int realAmount = 0;
-
-        // 模拟 dropItemInBatches 的分批逻辑,累加每一批的数量
-        while (totalAmount > 0) {
-            int batchSize = Math.min(totalAmount, maxStackSize);
-            realAmount += batchSize;      // 累加这一批
-            totalAmount -= batchSize;     // 减去已处理的
-        }
-
-        return realAmount;
-    }
 
     protected void pushAllItems(BlockMenu menu, ItemStack item, int[] outputSlots) {
         if (item == null || item.getType() == Material.AIR || item.getAmount() <= 0) {

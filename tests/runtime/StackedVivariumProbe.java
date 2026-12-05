@@ -5,6 +5,7 @@ import static io.Yomicer.magicExpansion.utils.itemUtils.newItem.idDecorator;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.BlockDataController;
 import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
 import io.Yomicer.magicExpansion.MagicExpansion;
+import io.Yomicer.magicExpansion.items.generators.FishOutputMachine;
 import io.Yomicer.magicExpansion.items.generators.FishOutputMachineStack;
 import io.Yomicer.magicExpansion.items.misc.CargoCoreMore;
 import io.Yomicer.magicExpansion.items.misc.CargoFragment;
@@ -50,7 +51,8 @@ public final class StackedVivariumProbe extends JavaPlugin {
                         + "small_destination=unchanged\n"
                         + "unlimited_destination=exact\n"
                         + "portable_ticker=exact_and_energy_conserved\n"
-                        + "portable_serialized_roundtrip=metadata_preserved\n");
+                        + "portable_serialized_roundtrip=metadata_preserved\n"
+                        + "normal_vivarium_split_output=single_energy_charge\n");
             } catch (Throwable error) {
                 getLogger().log(Level.SEVERE, "STACKED_VIVARIUM_FATAL", error);
                 publish("STACKED_VIVARIUM_FAIL\nfatal=" + error + "\n");
@@ -171,6 +173,7 @@ public final class StackedVivariumProbe extends JavaPlugin {
                     "Successful exact deposit did not consume exactly one machine energy cost");
 
             verifyPortable(stackItem, stack, energy, stackLocation, outputTemplate, initialCharge);
+            verifyOrdinaryVivarium(normalVivarium, stackLocation.clone().add(2, 0, 0), outputTemplate, fish);
         } finally {
             cleanup(stackLocation);
             cleanup(targetLocation);
@@ -292,6 +295,91 @@ public final class StackedVivariumProbe extends JavaPlugin {
         before = stacked.serializeAsBytes();
         check(NetworkStorage.store(stacked, offered) == 3L, "Partial store admitted stacked destination");
         check(Arrays.equals(before, stacked.serializeAsBytes()), "Partial stack refusal changed bytes");
+    }
+
+    private void verifyOrdinaryVivarium(SlimefunItem machine, Location location, ItemStack template, ItemStack sourceFish) {
+        check(machine instanceof FishOutputMachine, "Normal vivarium registration changed");
+        check(machine.getBlockTicker() != null, "Normal vivarium ticker missing");
+        Fixture fixture = createFixture(machine, location);
+        try {
+            EnergyNetComponent energy = (EnergyNetComponent) machine;
+            long initial = 100_000L;
+            ItemStack fish = sourceFish.clone();
+            var meta = fish.getItemMeta();
+            meta.getPersistentDataContainer().set(FishKeys.FISH_WEIGHT, PersistentDataType.DOUBLE, 20.0D);
+            meta.getPersistentDataContainer().set(FishKeys.FISH_WEIGHT_RARITY, PersistentDataType.STRING, "COMMON_FISH");
+            fish.setItemMeta(meta);
+            fixture.menu().replaceExistingItem(49, fish);
+            byte[] originalFish = fixture.menu().getItemInSlot(49).serializeAsBytes();
+
+            // Ten already stored, five free, twenty produced: five external and
+            // fifteen local must be one production cycle, not two energy debits.
+            fixture.menu().replaceExistingItem(50, portable(template, 15L, false, false));
+            energy.setCharge(location, initial, fixture.data());
+            machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+            check(Long.valueOf(15L).equals(rawPortable(fixture.menu().getItemInSlot(50))
+                    .get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)), "Split external count incorrect");
+            check(ordinaryOutput(fixture.menu(), template) == 15, "Split local output incorrect");
+            check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
+                    "Split output charged energy more than once");
+
+            // Full portable: no external mutation, all output local, one debit.
+            resetOrdinaryOutput(fixture.menu(), false);
+            byte[] full = fixture.menu().getItemInSlot(50).serializeAsBytes();
+            energy.setCharge(location, initial, fixture.data());
+            machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+            check(Arrays.equals(full, fixture.menu().getItemInSlot(50).serializeAsBytes()), "Full portable changed");
+            check(ordinaryOutput(fixture.menu(), template) == 20, "Local-only production incorrect");
+            check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
+                    "Local-only production energy incorrect");
+
+            // Fully external: no local output, one debit.
+            resetOrdinaryOutput(fixture.menu(), false);
+            fixture.menu().replaceExistingItem(50, portable(template, 100L, false, false));
+            energy.setCharge(location, initial, fixture.data());
+            machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+            check(Long.valueOf(30L).equals(rawPortable(fixture.menu().getItemInSlot(50))
+                    .get(NetworkStorage.AMOUNT3, PersistentDataType.LONG)), "Full external production incorrect");
+            check(ordinaryOutput(fixture.menu(), template) == 0, "External output duplicated locally");
+            check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
+                    "Full external production energy incorrect");
+
+            // Full portable and blocked local slots: no production or debit.
+            resetOrdinaryOutput(fixture.menu(), true);
+            fixture.menu().replaceExistingItem(50, portable(template, 10L, false, false));
+            full = fixture.menu().getItemInSlot(50).serializeAsBytes();
+            energy.setCharge(location, initial, fixture.data());
+            machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+            check(Arrays.equals(full, fixture.menu().getItemInSlot(50).serializeAsBytes()), "Blocked portable changed");
+            check(ordinaryOutput(fixture.menu(), template) == 0, "Blocked machine produced output");
+            check(energy.getChargeLong(location, fixture.data()) == initial, "Blocked production consumed energy");
+            check(Arrays.equals(originalFish, fixture.menu().getItemInSlot(49).serializeAsBytes()), "Fish input changed");
+        } finally {
+            cleanup(location);
+        }
+    }
+
+    private static final int[] ORDINARY_OUTPUT = {
+            0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,
+            18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,
+            36,37,38,42,43,44,45,46,47,51,52,53
+    };
+
+    private static int ordinaryOutput(BlockMenu menu, ItemStack template) {
+        int total = 0;
+        for (int slot : ORDINARY_OUTPUT) {
+            ItemStack item = menu.getItemInSlot(slot);
+            if (item != null && item.isSimilar(template)) {
+                total += item.getAmount();
+            }
+        }
+        return total;
+    }
+
+    private static void resetOrdinaryOutput(BlockMenu menu, boolean blocked) {
+        for (int slot : ORDINARY_OUTPUT) {
+            menu.replaceExistingItem(slot, blocked ? new ItemStack(Material.DIRT, 64) : new ItemStack(Material.AIR));
+        }
     }
 
     private Fixture createFixture(SlimefunItem item, Location location) {
