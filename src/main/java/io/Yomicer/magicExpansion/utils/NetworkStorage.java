@@ -463,8 +463,14 @@ public final class NetworkStorage {
         if (item == null || item.getType().isAir() || !item.hasItemMeta()) {
             return false;
         }
-        QuantumCache cache = getQuantumCache(item.getItemMeta());
-        return cache != null && cache.getItemStack() != null && !cache.getItemStack().getType().isAir();
+        try {
+            QuantumCache cache = getQuantumCache(item.getItemMeta());
+            return cache != null && cache.getItemStack() != null && !cache.getItemStack().getType().isAir();
+        } catch (IllegalArgumentException invalidData) {
+            // Historical or corrupt typed data must not abort the machine ticker.
+            // The caller can use local output without rewriting the storage item.
+            return false;
+        }
     }
 
     /**

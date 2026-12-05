@@ -52,7 +52,9 @@ public final class StackedVivariumProbe extends JavaPlugin {
                         + "unlimited_destination=exact\n"
                         + "portable_ticker=exact_and_energy_conserved\n"
                         + "portable_serialized_roundtrip=metadata_preserved\n"
-                        + "normal_vivarium_split_output=single_energy_charge\n");
+                        + "normal_vivarium_split_output=single_energy_charge\n"
+                        + "normal_vivarium_local_receipt=partial_and_zero\n"
+                        + "normal_vivarium_malformed_storage=unchanged_local_fallback\n");
             } catch (Throwable error) {
                 getLogger().log(Level.SEVERE, "STACKED_VIVARIUM_FATAL", error);
                 publish("STACKED_VIVARIUM_FAIL\nfatal=" + error + "\n");
@@ -353,6 +355,52 @@ public final class StackedVivariumProbe extends JavaPlugin {
             check(Arrays.equals(full, fixture.menu().getItemInSlot(50).serializeAsBytes()), "Blocked portable changed");
             check(ordinaryOutput(fixture.menu(), template) == 0, "Blocked machine produced output");
             check(energy.getChargeLong(location, fixture.data()) == initial, "Blocked production consumed energy");
+            // A malformed nested amount must not abort the registered ticker or
+            // mutate the storage item; the normal local destination remains usable.
+            resetOrdinaryOutput(fixture.menu(), false);
+            ItemStack malformed = portable(template, 100L, false, false);
+            var malformedMeta = malformed.getItemMeta();
+            var malformedHolder = malformedMeta.getPersistentDataContainer();
+            var malformedRaw = malformedHolder.get(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, PersistentDataType.TAG_CONTAINER);
+            malformedRaw.set(NetworkStorage.AMOUNT3, PersistentDataType.STRING, "not a count");
+            malformedHolder.set(NetworkStorage.QUANTUM_STORAGE_INSTANCE3, PersistentDataType.TAG_CONTAINER, malformedRaw);
+            check(malformed.setItemMeta(malformedMeta), "Could not construct malformed storage fixture");
+            fixture.menu().replaceExistingItem(50, malformed);
+            byte[] malformedBefore = fixture.menu().getItemInSlot(50).serializeAsBytes();
+            check(!NetworkStorage.isQuantumStorageItem(malformed), "Malformed storage admitted");
+            energy.setCharge(location, initial, fixture.data());
+            machine.getBlockTicker().tick(fixture.block(), machine, fixture.data());
+            check(Arrays.equals(malformedBefore, fixture.menu().getItemInSlot(50).serializeAsBytes()),
+                    "Malformed storage bytes changed");
+            check(ordinaryOutput(fixture.menu(), template) == 20, "Malformed storage prevented local output");
+            check(energy.getChargeLong(location, fixture.data()) == initial - FishOutputMachine.ENERGY_CONSUMPTION,
+                    "Malformed storage fallback energy incorrect");
+
+            // Invoke the actual local receipt path against a native BlockMenu:
+            // one bucket slot admits fewer than 64, a second attempt admits zero.
+            resetOrdinaryOutput(fixture.menu(), true);
+            fixture.menu().replaceExistingItem(0, new ItemStack(Material.AIR));
+            ItemStack offered = new ItemStack(Material.BUCKET, 64);
+            try {
+                var insert = FishOutputMachine.class.getDeclaredMethod(
+                        "pushLocalOutput", BlockMenu.class, ItemStack.class, int[].class);
+                insert.setAccessible(true);
+                int accepted = (int) insert.invoke(null, fixture.menu(), offered, ORDINARY_OUTPUT);
+                check(accepted == offered.getMaxStackSize(), "Local receipt ignored native bucket capacity");
+                check(fixture.menu().getItemInSlot(0).getAmount() == accepted, "Local receipt count differs from inventory");
+                check((int) insert.invoke(null, fixture.menu(), offered, ORDINARY_OUTPUT) == 0,
+                        "Full local destination reported accepted output");
+                check(offered.getAmount() == 64, "Local receipt mutated the offered template");
+                for (int slot : ORDINARY_OUTPUT) {
+                    if (slot != 0) {
+                        ItemStack existing = fixture.menu().getItemInSlot(slot);
+                        check(existing.getType() == Material.DIRT && existing.getAmount() == 64,
+                                "Local receipt changed unrelated output slot");
+                    }
+                }
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Could not exercise local insertion receipt", error);
+            }
             check(Arrays.equals(originalFish, fixture.menu().getItemInSlot(49).serializeAsBytes()), "Fish input changed");
         } finally {
             cleanup(location);

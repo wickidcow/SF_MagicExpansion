@@ -351,8 +351,8 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
                 outItems.setAmount(fit);
             }
             if (outItems.getAmount() > 0) {
-                pushAllItems(inv, outItems, getOutputSlots());
-                if (!chargeTaken) {
+                int accepted = pushLocalOutput(inv, outItems, getOutputSlots());
+                if (accepted > 0 && !chargeTaken) {
                     removeCharge(block.getLocation(), getEnergyConsumption());
                 }
             }
@@ -578,21 +578,22 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
     private static final int MAX_STORED_ITEMS = 1145; // 最多支持 18 种不同物品
 
     protected void pushAllItems(BlockMenu menu, ItemStack item, int[] outputSlots) {
-        if (item == null || item.getType() == Material.AIR || item.getAmount() <= 0) {
-            return;
+        pushLocalOutput(menu, item, outputSlots);
+    }
+
+    // The menu handles stack-size limits and returns the actual unaccepted remainder.
+    // Capacity preflight is only an estimate, not an insertion receipt.
+    static int pushLocalOutput(BlockMenu menu, ItemStack item, int[] outputSlots) {
+        if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+            return 0;
         }
-
-        int totalAmount = item.getAmount();  // 总共有多少个
-        int perPush = 64;                    // 每次塞64个
-
-        while (totalAmount > 0) {
-            ItemStack toPush = item.clone();
-            toPush.setAmount(Math.min(totalAmount, perPush));  // 最后一次可能不足64
-
-            menu.pushItem(toPush, outputSlots);  // 直接塞!不管有没有被拒绝(暴力!)
-
-            totalAmount -= perPush;  // 每次减64,不管实际推进去多少(简单粗暴)
+        int offered = item.getAmount();
+        ItemStack leftover = menu.pushItem(item.clone(), outputSlots);
+        int rejected = leftover == null ? 0 : leftover.getAmount();
+        if (rejected < 0 || rejected > offered) {
+            throw new IllegalStateException("Invalid local vivarium insertion remainder: " + rejected + " of " + offered);
         }
+        return offered - rejected;
     }
 
     public int getEnergyConsumption() {
