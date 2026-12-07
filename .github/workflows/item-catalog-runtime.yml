@@ -270,7 +270,21 @@ jobs:
           mkdir -p audit/current
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899 > audit/current/core.json
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486 > audit/current/bundle.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15951089274 > audit/current/networks.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/runs/47723705974 > audit/current/networks-run.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16018547081 > audit/current/networks.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          run=json.loads(Path('audit/current/networks-run.json').read_text())
+          if (run.get('id') != 47723705974 or
+              run.get('head_sha') != '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d' or
+              run.get('repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
+              run.get('head_repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
+              run.get('path') != '.github/workflows/build.yml' or
+              run.get('event') != 'pull_request' or run.get('run_attempt') != 1 or
+              run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+              raise SystemExit('Exact Networks parser-fix source run is not qualified')
+          PY
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -279,17 +293,19 @@ jobs:
                'Slimefun-Legacy4.1.83.jar', 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'),
               ('bundle', 15913101486, 47459965147, '426d9a6bcd9f2085c0483ff8880ec8819e602b4a',
                'SF_Addons_1.21.11-26.3', 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'),
-              ('networks', 15951089274, 47563402699, '8837c5298c14f20cc9da1a207c84b6d571d4dddd',
-               'SF_Networks1.0.71.jar', '00c76b3b01052b1ae9b470aa177b7dd93703b8c3dbe6d61ab0e6654ca2c92ddf'),
+              ('networks', 16018547081, 47723705974, '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d',
+               'SF_Networks1.0.71.jar', 'fb40091edb65c2f23194b8e2d5ab57ca7e9414df327cc31928114d2dfbf70acb'),
           ):
               meta=json.loads(Path(f'audit/current/{name}.json').read_text())
               assert meta['id']==aid and not meta['expired'] and meta['name']==artifact
               assert meta['workflow_run']['id']==run and meta['workflow_run']['head_sha']==source
               assert meta['digest']=='sha256:'+digest
+              if name == 'networks' and meta.get('size_in_bytes') != 1695183:
+                  raise SystemExit('Unexpected Networks raw artifact size')
           PY
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899/zip > audit/current/core.zip
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486/zip > audit/current/bundle.zip
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15951089274/zip > audit/current/networks.zip
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16018547081/zip > audit/current/networks.zip
           python3 scripts/prepare_current_pair.py audit/current/core.zip audit/current/bundle.zip \
             audit/current/networks.zip target/SF_MagicExpansion1.1.23.jar "$(cat audit/source-commit.txt)" audit \
             | tee audit/current/preparation.txt
