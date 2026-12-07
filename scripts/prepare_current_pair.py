@@ -12,8 +12,8 @@ CORE_SOURCE = '426d9a6bcd9f2085c0483ff8880ec8819e602b4a'
 CORE_SHA = 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'
 BUNDLE_SHA = '7c8f13f81dfe2ffa87240a312059222148460a91fedba3f3afffcaf63f7af040'
 BUNDLE_TRANSPORT_SHA = 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'
-NETWORK_SOURCE = '8837c5298c14f20cc9da1a207c84b6d571d4dddd'
-NETWORK_SHA = '00c76b3b01052b1ae9b470aa177b7dd93703b8c3dbe6d61ab0e6654ca2c92ddf'
+NETWORK_SOURCE = '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d'
+NETWORK_SHA = 'fb40091edb65c2f23194b8e2d5ab57ca7e9414df327cc31928114d2dfbf70acb'
 NETWORK_NAME = 'SF_Networks1.0.71.jar'
 NETWORK_BASELINE_NAME = 'SF_Networks1.0.70.jar'
 MAGIC_NAME = 'SF_MagicExpansion1.1.23.jar'
@@ -64,7 +64,14 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     baseline = exact_artifact(bundle_path, BUNDLE_NAME, BUNDLE_SHA, BUNDLE_TRANSPORT_SHA)
     network = exact_artifact(network_path, NETWORK_NAME, NETWORK_SHA)
     magic = magic_path.read_bytes()
+    if len(network) != 1695183:
+        raise ValueError('Unexpected exact Networks raw JAR length')
     verify_jar(network, 'Networks', '1.0.71')
+    with zipfile.ZipFile(io.BytesIO(network)) as jar:
+        parser = jar.read('com/balugaq/netex/api/enums/MinecraftReleaseVersion.class')
+        if sha(parser) != '1678cbcc8746f0fc2d6a6b6eb70d63b1c7d96962bffb8e054463b455a6576699':
+            raise ValueError('Unexpected corrected Networks parser bytes')
+
     verify_jar(magic, 'magicexpansion', '1.1.23')
     members = archive(baseline)
     manifest = json.loads(members['SF_ADDON_MANIFEST.json'])
@@ -77,7 +84,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         f"{r['sha256']}  {r['jar']}" for r in rows)
     candidates = {
         'wickidcow/SF_NetworksExp': (NETWORK_NAME, '5f1823ef3bfdf48dd7138fc8dff76f68d3062c51',
-                                    NETWORK_SOURCE, network, 15951089274),
+                                    NETWORK_SOURCE, network, 16018547081),
         'wickidcow/SF_MagicExpansion': (MAGIC_NAME, '015fe33d409f873fb1d31f0a09734f89277edf31',
                                        source, magic, None),
     }
