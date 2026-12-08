@@ -198,7 +198,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
     }
     protected void tick(Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
-        if (inv == null) {
+        if (inv == null || NetworkStorage.isQuantumOutputHeld(block.getLocation())) {
             return;
         }
         // 电力标记：外部存储已扣电则输出槽回落时不再重复扣（防止存满回落时双重扣电）
@@ -266,7 +266,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
             inv.addItem(48, new CustomItemStack(doGlow(Material.SOUL_LANTERN), getGradientName("⚡ Machine Running ⚡"),
                             getGradientName("Production continues while external storage has capacity."),
                             getGradientName("Current Output: ")+ ItemStackHelper.getDisplayName(outItems),
-                            getGradientName("Current Rate: ")+ "§r" +getRandomGradientName(calculateRealAmount(outItems) + " items/tick")),
+                            getGradientName("Current Rate: ")+ "§r" +getRandomGradientName(outItems.getAmount() + " items/tick")),
                     (player1, slot, item, action) -> false);
         } else {
             if (inv != null && inv.hasViewer()) {
@@ -318,13 +318,25 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
 
                             if (sfItem != null) {
                                 if (sfItem instanceof CargoCoreMore) {
-                                    if (pushItemToCargoCore(targetLocation, outItems)){
+                                    int accepted = pushItemToCargoCore(targetLocation, outItems);
+                                    if (accepted > 0) {
                                         removeCharge(block.getLocation(), getEnergyConsumption());
-                                        return;
+                                        chargeTaken = true;
+                                        int remaining = outItems.getAmount() - accepted;
+                                        if (remaining == 0) {
+                                            return;
+                                        }
+                                        outItems.setAmount(remaining);
                                     }
                                 } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
                                     // 虚空之触绑定网络量子存储方块：直接存入该方块缓存
-                                    long leftover = NetworkStorage.storeToQuantumStorageBlock(targetLocation, outItems);
+                                    final long leftover;
+                                    try {
+                                        leftover = NetworkStorage.storeToQuantumStorageBlock(targetLocation, outItems);
+                                    } catch (NetworkStorage.UncertainBlockDeposit failure) {
+                                        NetworkStorage.holdQuantumOutput(block.getLocation(), failure);
+                                        return;
+                                    }
                                     if (leftover < outItems.getAmount()) {
                                         removeCharge(block.getLocation(), getEnergyConsumption());
                                         chargeTaken = true; // 外部存储已扣电
@@ -351,130 +363,84 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
                 outItems.setAmount(fit);
             }
             if (outItems.getAmount() > 0) {
-                pushAllItems(inv, outItems, getOutputSlots());
-                removeCharge(block.getLocation(), getEnergyConsumption());
+                int accepted = pushLocalOutput(inv, outItems, getOutputSlots());
+                if (accepted > 0 && !chargeTaken) {
+                    removeCharge(block.getLocation(), getEnergyConsumption());
+                }
             }
         }
 
     }
 
-    private boolean pushItemToCargoCore (Location loc, ItemStack item) {
+    private int pushItemToCargoCore(Location loc, ItemStack item) {
         BlockMenu inv = StorageCacheUtils.getMenu(loc);
-        if (inv != null) {
-            SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
-            if (data == null) return false;
-            if (hasStoredItem(data, item)) {
-                storeItemToExistingSlot(data, item);
-                return true;
-            } else {
-                return false;
-            }
-        }
-        return false;
+        SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
+        return inv == null || data == null ? 0 : storeOrdinaryCargoOutput(data, item);
     }
-    /**
-     * 检查CargoCore中是否已经有该物品
-     */
-    private boolean hasStoredItem(SlimefunBlockData data, ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) return false;
 
+    // Admission into an existing positive-count Cargo slot, preserving its
+    // historical type and limit. This is a cache receipt, not a durable commit.
+    // Never catch a write exception and fall back: the write may have partially
+    // succeeded before persistence scheduling failed.
+    static int storeOrdinaryCargoOutput(SlimefunBlockData data, ItemStack item) {
+        if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+            return 0;
+        }
         ItemStack prototype = item.clone();
         prototype.setAmount(1);
-
-        // 遍历所有存储槽位
-        for (int i = 0; i < MAX_STORED_ITEMS; i++) {
-            String jsonData = data.getData("item_type_" + i);
-            if (jsonData == null || jsonData.isEmpty()) continue;
-
-            try {
-                ItemStack storedItem = itemFromBase64(jsonData);
-                if (storedItem != null && storedItem.getType() != Material.AIR) {
-                    storedItem.setAmount(1); // 确保只比较类型
-
-                    // 比较物品是否相同
-                    if (SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        // 检查当前数量
-                        String countStr = data.getData("item_count_" + i);
-                        if (countStr != null && !countStr.isEmpty()) {
-                            try {
-                                long count = Long.parseLong(countStr);
-                                if (count > 0) {
-                                    return true; // 有该物品且数量>0
-                                }
-                            } catch (Exception e) {
-                                continue;
-                            }
-                        }
-                    }
+        synchronized (data) {
+            if (!data.isDataLoaded() || data.isPendingRemove()) {
+                return 0;
+            }
+            for (int i = 0; i < MAX_STORED_ITEMS; i++) {
+                String json = data.getData("item_type_" + i);
+                if (json == null || json.isEmpty()) {
+                    continue;
                 }
-            } catch (Exception e) {
-                continue;
+                ItemStack stored;
+                try {
+                    stored = itemFromBase64(json);
+                } catch (RuntimeException invalidItem) {
+                    continue;
+                }
+                if (stored == null || stored.getType().isAir()) {
+                    continue;
+                }
+                stored.setAmount(1);
+                if (!SlimefunUtils.isItemSimilar(prototype, stored, true)) {
+                    continue;
+                }
+
+                String countKey = "item_count_" + i;
+                long current;
+                long max;
+                try {
+                    current = Long.parseLong(data.getData(countKey));
+                    String limit = data.getData("item_max_" + i);
+                    max = limit == null || limit.isEmpty() ? -1L : Long.parseLong(limit);
+                } catch (NumberFormatException invalidCountOrLimit) {
+                    return 0;
+                }
+                int accepted = ordinaryCargoAdmission(current, max, item.getAmount());
+                if (accepted == 0) {
+                    return 0;
+                }
+                data.setData(countKey, Long.toString(current + accepted));
+                return accepted;
             }
         }
-
-        return false;
+        return 0;
     }
-    /**
-     * 只向已有物品的槽位存储(不创建新槽位)
-     */
-    private void storeItemToExistingSlot(SlimefunBlockData data, ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) return;
 
-        ItemStack prototype = item.clone();
-        prototype.setAmount(1);
-        int amountToStore = item.getAmount();
-
-        // 查找匹配的已有槽位
-        for (int i = 0; i < MAX_STORED_ITEMS; i++) {
-            String jsonData = data.getData("item_type_" + i);
-            if (jsonData == null || jsonData.isEmpty()) continue;
-
-            try {
-                ItemStack storedItem = itemFromBase64(jsonData);
-                if (storedItem != null && storedItem.getType() != Material.AIR) {
-                    storedItem.setAmount(1); // 确保只比较类型
-
-                    if (SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        // 找到匹配的槽位,增加数量
-                        long currentCount = 0;
-                        String countStr = data.getData("item_count_" + i);
-                        if (countStr != null && !countStr.isEmpty()) {
-                            try {
-                                currentCount = Long.parseLong(countStr);
-                            } catch (Exception e) {
-                                continue;
-                            }
-                        }
-
-                        // 计算新数量
-                        long newCount = currentCount + amountToStore;
-                        data.setData("item_count_" + i, String.valueOf(newCount));
-
-                        // 检查是否有数量限制
-                        String maxStr = data.getData("item_max_" + i);
-                        if (maxStr != null && !maxStr.isEmpty()) {
-                            try {
-                                long maxCount = Long.parseLong(maxStr);
-                                if (maxCount != -1 && newCount > maxCount) {
-                                    // 如果超过上限,调整到上限
-                                    newCount = maxCount;
-                                    data.setData("item_count_" + i, String.valueOf(newCount));
-                                }
-                            } catch (Exception e) {
-                                // 最大数量解析失败,忽略
-                            }
-                        }
-
-                        // 存储成功,返回
-                        return;
-                    }
-                }
-            } catch (Exception e) {
-                continue;
-            }
+    static int ordinaryCargoAdmission(long current, long max, int offered) {
+        if (current <= 0L || max < -1L || offered <= 0) {
+            return 0;
         }
-
-        // 如果没有找到匹配的槽位,什么也不做(不存储新物品)
+        long ceiling = max == -1L ? Long.MAX_VALUE : max;
+        if (current >= ceiling) {
+            return 0;
+        }
+        return (int) Math.min((long) offered, ceiling - current);
     }
 
     /**
@@ -484,7 +450,7 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
      */
     static boolean storeItemToExistingSlotCachedLongExact(
             SlimefunBlockData data, ItemStack item, long amountToStore) {
-        if (item == null || item.getType() == Material.AIR || amountToStore <= 0L) {
+        if (item == null || item.getType().isAir() || amountToStore <= 0L) {
             return false;
         }
 
@@ -492,55 +458,60 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
         prototype.setAmount(1);
 
         synchronized (data) {
+            if (!data.isDataLoaded() || data.isPendingRemove()) {
+                return false;
+            }
             for (int i = 0; i < MAX_STORED_ITEMS; i++) {
                 String jsonData = data.getData("item_type_" + i);
                 if (jsonData == null || jsonData.isEmpty()) {
                     continue;
                 }
 
+                ItemStack storedItem;
                 try {
-                    ItemStack storedItem = itemFromBase64(jsonData);
-                    if (storedItem == null || storedItem.getType() == Material.AIR) {
-                        continue;
-                    }
-                    storedItem.setAmount(1);
-                    if (!SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
-                        continue;
-                    }
+                    storedItem = itemFromBase64(jsonData);
+                } catch (RuntimeException invalidItem) {
+                    continue;
+                }
+                if (storedItem == null || storedItem.getType().isAir()) {
+                    continue;
+                }
+                storedItem.setAmount(1);
+                if (!SlimefunUtils.isItemSimilar(prototype, storedItem, true)) {
+                    continue;
+                }
 
-                    String countStr = data.getData("item_count_" + i);
-                    long current = countStr == null || countStr.isEmpty()
-                            ? 0L
-                            : Long.parseLong(countStr);
-                    if (current < 0L) {
-                        return false;
-                    }
-
-                    String maxStr = data.getData("item_max_" + i);
-                    long ceiling = Long.MAX_VALUE;
-                    if (maxStr != null && !maxStr.isEmpty()) {
-                        long configured = Long.parseLong(maxStr);
-                        if (configured < -1L) {
-                            return false;
-                        }
-                        if (configured >= 0L) {
-                            ceiling = configured;
-                        }
-                    }
-
-                    if (current > ceiling || amountToStore > ceiling - current) {
-                        return false;
-                    }
-
-                    data.setData("item_count_" + i, Long.toString(current + amountToStore));
-                    return true;
-                } catch (RuntimeException ignored) {
+                String countKey = "item_count_" + i;
+                long current;
+                long max;
+                try {
+                    current = Long.parseLong(data.getData(countKey));
+                    String limit = data.getData("item_max_" + i);
+                    max = limit == null || limit.isEmpty() ? -1L : Long.parseLong(limit);
+                } catch (NumberFormatException invalidCountOrLimit) {
                     return false;
                 }
+                if (!exactCargoAdmission(current, max, amountToStore)) {
+                    return false;
+                }
+
+                // A thrown write is not a rejection: core may already have
+                // changed its cache before persistence scheduling failed.
+                // Propagate the uncertainty instead of silently retrying here.
+                data.setData(countKey, Long.toString(current + amountToStore));
+                return true;
             }
         }
 
         return false;
+    }
+
+    static boolean exactCargoAdmission(long current, long max, long offered) {
+        if (current <= 0L || max < -1L || offered <= 0L) {
+            return false;
+        }
+        long ceiling = max == -1L ? Long.MAX_VALUE : max;
+        return current < ceiling && offered <= ceiling - current;
     }
 
     // Long-safe write used by large-output machines. It intentionally reuses the
@@ -575,37 +546,23 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
 
     private static final int MAX_STORED_ITEMS = 1145; // 最多支持 18 种不同物品
 
-    private int calculateRealAmount(ItemStack item) {
-        int totalAmount = item.getAmount(); // 这就是原始总数量
-        int maxStackSize = 64;
-        int realAmount = 0;
-
-        // 模拟 dropItemInBatches 的分批逻辑,累加每一批的数量
-        while (totalAmount > 0) {
-            int batchSize = Math.min(totalAmount, maxStackSize);
-            realAmount += batchSize;      // 累加这一批
-            totalAmount -= batchSize;     // 减去已处理的
-        }
-
-        return realAmount;
+    protected void pushAllItems(BlockMenu menu, ItemStack item, int[] outputSlots) {
+        pushLocalOutput(menu, item, outputSlots);
     }
 
-    protected void pushAllItems(BlockMenu menu, ItemStack item, int[] outputSlots) {
-        if (item == null || item.getType() == Material.AIR || item.getAmount() <= 0) {
-            return;
+    // The menu handles stack-size limits and returns the actual unaccepted remainder.
+    // Capacity preflight is only an estimate, not an insertion receipt.
+    static int pushLocalOutput(BlockMenu menu, ItemStack item, int[] outputSlots) {
+        if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+            return 0;
         }
-
-        int totalAmount = item.getAmount();  // 总共有多少个
-        int perPush = 64;                    // 每次塞64个
-
-        while (totalAmount > 0) {
-            ItemStack toPush = item.clone();
-            toPush.setAmount(Math.min(totalAmount, perPush));  // 最后一次可能不足64
-
-            menu.pushItem(toPush, outputSlots);  // 直接塞!不管有没有被拒绝(暴力!)
-
-            totalAmount -= perPush;  // 每次减64,不管实际推进去多少(简单粗暴)
+        int offered = item.getAmount();
+        ItemStack leftover = menu.pushItem(item.clone(), outputSlots);
+        int rejected = leftover == null ? 0 : leftover.getAmount();
+        if (rejected < 0 || rejected > offered) {
+            throw new IllegalStateException("Invalid local vivarium insertion remainder: " + rejected + " of " + offered);
         }
+        return offered - rejected;
     }
 
     public int getEnergyConsumption() {
