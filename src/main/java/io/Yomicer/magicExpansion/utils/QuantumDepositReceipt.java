@@ -10,10 +10,49 @@ final class QuantumDepositReceipt {
         void sync() throws ReflectiveOperationException;
     }
 
+    /** The long API performs its own sync; verification must not write again. */
+    interface BulkPort {
+        long insert(long offered) throws ReflectiveOperationException;
+        long amount() throws ReflectiveOperationException;
+        void verifySync() throws ReflectiveOperationException;
+    }
+
     static final class Uncertain extends IllegalStateException {
         Uncertain(long offered, long initial, long lastConfirmed, long confirmedAccepted, Throwable cause) {
             super("offered=" + offered + ", initial=" + initial + ", lastConfirmed=" + lastConfirmed
                     + ", confirmedAccepted=" + confirmedAccepted, cause);
+        }
+    }
+
+    /** A long offer is invoked at most once; an uncertain result is never replayed via the int API. */
+    static long depositBulk(long offered, long initial, long limit, boolean voidExcess,
+                            boolean exact, BulkPort port) {
+        if (offered <= 0L) return 0L;
+        if (initial < 0L || limit < initial || (exact && !voidExcess && offered > limit - initial)) {
+            return offered;
+        }
+        long confirmed = initial;
+        long accepted = 0L;
+        try {
+            long remaining = port.insert(offered);
+            long observed = port.amount();
+            if (remaining < 0L || remaining > offered) {
+                throw new IllegalStateException("Invalid bulk insertion remainder: " + remaining);
+            }
+            long admitted = offered - remaining;
+            long free = limit - initial;
+            if ((!voidExcess && admitted > free) || observed != initial + Math.min(admitted, free)) {
+                throw new IllegalStateException("Bulk receipt disagrees with live cache amount: " + observed);
+            }
+            confirmed = observed;
+            accepted = admitted;
+            if ((exact || voidExcess) && remaining != 0L && remaining != offered) {
+                throw new IllegalStateException("Partial receipt for exact or void bulk admission");
+            }
+            if (accepted != 0L) port.verifySync();
+            return remaining;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+            throw new Uncertain(offered, initial, confirmed, accepted, failure);
         }
     }
 

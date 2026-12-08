@@ -8,6 +8,7 @@ on:
       - 'tests/runtime/ItemCatalogProbe.java'
       - 'tests/runtime/MachineTransactionProbe.java'
       - 'scripts/verify_native_miner_menu_probe.py'
+      - 'scripts/prepare_current_pair.py'
       - 'scripts/capture_native_probe_failure.py'
       - 'scripts/test_capture_native_probe_failure.py'
       - 'tests/runtime/FixtureChunkTickets.java'
@@ -22,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: magicexpansion-item-catalog-${{ github.ref }}
@@ -39,6 +41,10 @@ jobs:
           - {software: paper, minecraft: '26.2', java: '25', lane: 'paper-26.2'}
           - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3'}
           - {software: purpur, minecraft: '26.3', java: '25', lane: 'purpur-26.3'}
+          - {software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-networks-bulk', bulk: 'true'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-networks-bulk', bulk: 'true'}
+          - {software: paper, minecraft: '1.21.11', java: '21', lane: 'paper-1.21.11-r160-bulk', bulk: 'true', current: 'true'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'paper-26.3-r160-bulk', bulk: 'true', current: 'true'}
 
     steps:
       - uses: actions/checkout@v6
@@ -49,14 +55,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: wickidcow/Slimefun-Legacy
-          ref: a8b62908e6fb8fd949f585faa7de30e863c6deaa
+          ref: ${{ matrix.current == 'true' && '426d9a6bcd9f2085c0483ff8880ec8819e602b4a' || 'a8b62908e6fb8fd949f585faa7de30e863c6deaa' }}
           path: legacy-validation
           persist-credentials: false
 
       - name: Verify first-fault native world capture
         run: python3 -m unittest discover -s scripts -p test_capture_native_probe_failure.py
 
-      - name: Verify fresh six-row Mining Robot menu audit is wired
+      - name: Verify fresh Mining Robot menu audit is wired
         run: python3 scripts/verify_native_miner_menu_probe.py
       - uses: actions/setup-java@v5
         with:
@@ -93,9 +99,42 @@ jobs:
           printf "name: MagicExpansionNoveltyContainerProbe\nmain: audit.NoveltyContainerProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/novelty-container/plugin.yml
           jar --create --file audit/NoveltyContainerProbe.jar -C audit/classes/novelty-container .
 
-      - name: Build disposable full 45-addon bundle with exact candidate
+      - name: Obtain exact unpublished Networks bulk candidate for paired lanes only
+        if: matrix.bulk == 'true' && matrix.current != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581 > audit/networks-artifact.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581/zip > audit/networks-candidate.jar
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          meta=json.loads(Path('audit/networks-artifact.json').read_text())
+          assert meta['id']==15941417581 and not meta['expired']
+          assert meta['workflow_run']['id']==47540748367
+          assert meta['workflow_run']['head_sha']=='b01af13f8162d1000cec289923a34ea8837ff37c'
+          assert meta['name']=='SF_Networks1.0.70.jar'
+          expected='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
+          raw=Path('audit/networks-candidate.jar')
+          if hashlib.sha256(raw.read_bytes()).hexdigest()!=expected:
+              # GitHub can wrap a single raw artifact in a transport ZIP.
+              with zipfile.ZipFile(raw) as archive:
+                  assert archive.namelist()==['SF_Networks1.0.70.jar']
+                  content=archive.read('SF_Networks1.0.70.jar')
+              raw.write_bytes(content)
+          assert raw.stat().st_size==1694071
+          assert hashlib.sha256(raw.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(raw) as jar:
+              assert jar.testzip() is None
+              assert 'io/github/sefiraat/networks/slimefun/network/NetworkQuantumStorage.class' in jar.namelist()
+          PY
+
+      - name: Build disposable full 45-addon bundle with exact candidate
+        if: matrix.current != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAIR_NETWORKS: ${{ matrix.bulk == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p audit/release
@@ -105,7 +144,7 @@ jobs:
             --pattern 'SF_Addons_1.21.11-26.3.zip' \
             --dir audit/release
           python3 - <<'PY'
-          import hashlib, json, re, zipfile
+          import hashlib, json, os, re, zipfile
           from pathlib import Path
 
           release=json.loads(Path('audit/release.json').read_text())
@@ -154,6 +193,23 @@ jobs:
               old_jar=rows[0]['jar']
               old_other={n:members[n] for n in members if n.endswith('.jar') and n!=old_jar}
               assert len(old_other)==44
+              paired=os.environ['PAIR_NETWORKS']=='true'
+              if paired:
+                  network_rows=[r for r in manifest['addons'] if r['repository']=='wickidcow/SF_NetworksExp']
+                  assert len(network_rows)==1
+                  network_row=network_rows[0]
+                  previous=network_row['jar']
+                  del old_other[previous]
+                  del members[previous]
+                  assert len(old_other)==43
+                  network_name='SF_Networks1.0.70.jar'
+                  assert network_name not in members
+                  network_bytes=Path('audit/networks-candidate.jar').read_bytes()
+                  network_digest=hashlib.sha256(network_bytes).hexdigest()
+                  assert network_digest=='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
+                  network_row.update(jar=network_name, source_jar=network_name, version='1.0.70',
+                                     sha256=network_digest, commit='b01af13f8162d1000cec289923a34ea8837ff37c')
+                  members[network_name]=network_bytes
               del members[old_jar]
               rows[0].update(
                   jar=candidate.name,
@@ -169,6 +225,12 @@ jobs:
                   'candidate_sha256':jar_sha,
                   'publication':'NOT_PUBLISHED',
               }
+              if paired:
+                  manifest['item_catalog_audit']['networks_candidate']={
+                      'commit':'b01af13f8162d1000cec289923a34ea8837ff37c',
+                      'sha256':network_digest,'artifact':15941417581,'run':47540748367,
+                      'publication':'NOT_PUBLISHED',
+                  }
               members['SF_ADDON_MANIFEST.json']=(json.dumps(manifest,indent=2)+'\n').encode()
               members['SHA256SUMS.txt']=''.join(
                   f"{hashlib.sha256(members[n]).hexdigest()}  {n}\n"
@@ -198,6 +260,65 @@ jobs:
           p.write_text(text.replace(needle,needle+'server-ip=127.0.0.1\nserver-port=0\n'))
           PY
 
+      - name: Prepare exact current r160 paired fixture (unpublished candidates)
+        if: matrix.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git -C legacy-validation rev-parse HEAD)" = 426d9a6bcd9f2085c0483ff8880ec8819e602b4a
+          mkdir -p audit/current
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899 > audit/current/core.json
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486 > audit/current/bundle.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/runs/47723705974 > audit/current/networks-run.json
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16018547081 > audit/current/networks.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          run=json.loads(Path('audit/current/networks-run.json').read_text())
+          if (run.get('id') != 47723705974 or
+              run.get('head_sha') != '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d' or
+              run.get('repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
+              run.get('head_repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
+              run.get('path') != '.github/workflows/build.yml' or
+              run.get('event') != 'pull_request' or run.get('run_attempt') != 1 or
+              run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+              raise SystemExit('Exact Networks parser-fix source run is not qualified')
+          PY
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for name, aid, run, source, artifact, digest in (
+              ('core', 15906233899, 47459964983, '426d9a6bcd9f2085c0483ff8880ec8819e602b4a',
+               'Slimefun-Legacy4.1.83.jar', 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'),
+              ('bundle', 15913101486, 47459965147, '426d9a6bcd9f2085c0483ff8880ec8819e602b4a',
+               'SF_Addons_1.21.11-26.3', 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'),
+              ('networks', 16018547081, 47723705974, '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d',
+               'SF_Networks1.0.71.jar', 'fb40091edb65c2f23194b8e2d5ab57ca7e9414df327cc31928114d2dfbf70acb'),
+          ):
+              meta=json.loads(Path(f'audit/current/{name}.json').read_text())
+              assert meta['id']==aid and not meta['expired'] and meta['name']==artifact
+              assert meta['workflow_run']['id']==run and meta['workflow_run']['head_sha']==source
+              assert meta['digest']=='sha256:'+digest
+              if name == 'networks' and meta.get('size_in_bytes') != 1695183:
+                  raise SystemExit('Unexpected Networks raw artifact size')
+          PY
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899/zip > audit/current/core.zip
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486/zip > audit/current/bundle.zip
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16018547081/zip > audit/current/networks.zip
+          python3 scripts/prepare_current_pair.py audit/current/core.zip audit/current/bundle.zip \
+            audit/current/networks.zip target/SF_MagicExpansion1.1.23.jar "$(cat audit/source-commit.txt)" audit \
+            | tee audit/current/preparation.txt
+          grep -Fq R160_PAIR_PREPARATION_PASS audit/current/preparation.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('legacy-validation/scripts/full_stack_runtime_smoke.sh')
+          text=p.read_text()
+          needle='motd=Slimefun Legacy full-stack runtime smoke\n'
+          assert text.count(needle)==1
+          p.write_text(text.replace(needle,needle+'server-ip=127.0.0.1\nserver-port=0\n'))
+          PY
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -207,13 +328,13 @@ jobs:
         env:
           SERVER_SOFTWARE: ${{ matrix.software }}
           SERVER_MINECRAFT_VERSION: ${{ matrix.minecraft }}
-          SLIMEFUN_SMOKE_VERSION: '4.1.77'
+          SLIMEFUN_SMOKE_VERSION: ${{ matrix.current == 'true' && '4.1.83' || '4.1.77' }}
           PURPUR_SMOKE_BUILD: '2646'
           SERVER_DOWNLOAD_USER_AGENT: MagicExpansion-Item-Catalog/1.0
         run: |
           set -euo pipefail
           bash legacy-validation/scripts/full_stack_runtime_smoke.sh \
-            audit/Slimefun-Legacy4.1.77.jar \
+            "audit/Slimefun-Legacy${SLIMEFUN_SMOKE_VERSION}.jar" \
             audit/item-audit-bundle.zip \
             audit/full-stack > audit/runtime-smoke.log 2>&1 || { tail -n 160 audit/runtime-smoke.log; exit 1; }
           grep -Fq 'runtime smoke: PASS' audit/full-stack/smoke-result.txt
@@ -276,6 +397,8 @@ jobs:
           ! grep -Eq 'POWER_RELAY_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' power-relay.console.log
 
       - name: Exercise stacked vivarium long-batch conservation
+        env:
+          MAGIC_AUDIT_NETWORKS_BULK: ${{ matrix.bulk == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           rm -f audit/full-stack/plugins/PowerRelayProbe.jar
@@ -287,6 +410,9 @@ jobs:
           test -s stacked-vivarium-result.txt
           cat stacked-vivarium-result.txt
           grep -Fxq STACKED_VIVARIUM_PASS <(head -n 1 stacked-vivarium-result.txt)
+          if [[ "$MAGIC_AUDIT_NETWORKS_BULK" == true ]]; then
+            grep -Fq LIVE_STACKED_NETWORKS_BULK_PASS stacked-vivarium.console.log
+          fi
           ! grep -Eq 'STACKED_VIVARIUM_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' stacked-vivarium.console.log
 
       - name: Exercise Page Chest and One Block conservation
@@ -342,6 +468,10 @@ jobs:
           name: magicexpansion-item-catalog-${{ matrix.lane }}
           path: |
             audit/build.log
+            audit/networks-artifact.json
+            audit/current/*.json
+            audit/current/preparation.txt
+            audit/source-commit.txt
             audit/runtime-smoke.log
             audit/item-audit-bundle.zip
             audit/full-stack/item-catalog-result.txt
