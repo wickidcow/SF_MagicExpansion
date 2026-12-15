@@ -34,13 +34,14 @@ jobs:
           gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16827988958/zip > jars/Networks.jar
           echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  jars/Slimefun.jar" | sha256sum -c
           echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  jars/Networks.jar" | sha256sum -c
-      - name: Verify stable baseline and build probe against actual v84
+          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16831935275/zip > jars/MagicExpansion.jar
+          echo "fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322  jars/MagicExpansion.jar" | sha256sum -c
+      - name: Compile the probe with the tested canonical binaries
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD:src)" = "b0ef87d0d6256f7fa6fc871b8450ad8a43da9d65"
           bash scripts/install_slimefun_api.sh
-          mvn -B -ntp clean verify
           mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt
-          cp target/SF_MagicExpansion1.1.23.jar jars/MagicExpansion.jar
           mkdir classes
           javac --release 21 -proc:none -cp "jars/*:$(cat classpath.txt)" -d classes tests/runtime/QuantumProductionRestartProbe.java
           printf "name: QuantumProductionProbe\nversion: '1'\napi-version: '1.21.11'\nmain: audit.QuantumProductionRestartProbe\ndepend: [Slimefun, Networks, magicexpansion]\n" > classes/plugin.yml
@@ -71,6 +72,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: core
+          persist-credentials: false
+          sparse-checkout: scripts/runtime/energy_location_capacity
       - uses: actions/download-artifact@v8
         with:
           name: temporary-quantum-fixture
@@ -122,7 +130,7 @@ jobs:
             timeout -k 20s 270s java -Dterminal.jline=false -Xms512M -Xmx3G -jar server.jar --nogui > "$phase.log" 2>&1 || { tail -120 "$phase.log"; exit 1; }
             test -s "quantum-probe/$phase.pass" || { tail -150 "$phase.log"; exit 1; }
           done
-          python3 ../tests/runtime/verify_quantum_production.py .
+          PYTHONPATH=../core/scripts/runtime/energy_location_capacity python3 ../tests/runtime/verify_quantum_production.py .
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -130,6 +138,7 @@ jobs:
           path: |
             inputs.txt
             native/*.log
+            native/native-items.json
             native/quantum-probe/*
           retention-days: 30
           if-no-files-found: warn

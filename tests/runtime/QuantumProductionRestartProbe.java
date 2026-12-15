@@ -264,16 +264,33 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         check(charge == ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost), scenario + " energy " + charge);
         check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == (scenario == Case.VOID)
                 && Long.toString(scenario.expected).equals(to.getData("stored_amount")), scenario + " balance");
-        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".fish")), menu.getItemInSlot(49).serializeAsBytes()),
-                scenario + " changed fish metadata");
-        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".binding")), menu.getItemInSlot(50).serializeAsBytes()),
-                scenario + " changed binding");
-        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".template")), cache.getItemStack().serializeAsBytes()),
-                scenario + " changed storage template");
+        checkItem(scenario, "fish", menu.getItemInSlot(49));
+        checkItem(scenario, "binding", menu.getItemInSlot(50));
+        checkItem(scenario, "template", cache.getItemStack());
+        var binding = menu.getItemInSlot(50).getItemMeta().getPersistentDataContainer();
+        var plugin = MagicExpansion.getInstance();
+        check(target.getWorld().getName().equals(binding.get(new NamespacedKey(plugin, "touch_world"),
+                        PersistentDataType.STRING))
+                && target.getBlockX() == binding.get(new NamespacedKey(plugin, "touch_x"), PersistentDataType.INTEGER)
+                && target.getBlockY() == binding.get(new NamespacedKey(plugin, "touch_y"), PersistentDataType.INTEGER)
+                && target.getBlockZ() == binding.get(new NamespacedKey(plugin, "touch_z"), PersistentDataType.INTEGER),
+                scenario + " target changed");
         int local = countLocal(menu, cache.getItemStack());
         check(local == (scenario == Case.SPLIT ? 10 : 0), scenario + " local output " + local);
         getLogger().info("QUANTUM_LEDGER " + phase + " " + scenario + " stored=" + scenario.expected
                 + " local=" + local + " energy=" + charge + " held=" + scenario.held);
+    }
+
+    private void checkItem(Case scenario, String role, ItemStack item) throws Exception {
+        String key = scenario + "." + role;
+        byte[] bytes = item.serializeAsBytes();
+        if (phase.equals("seed")) {
+            check(Arrays.equals(Files.readAllBytes(ROOT.resolve(key)), bytes), key + " changed during tick");
+        } else {
+            // The independent verifier compares every typed NBT field in the two
+            // original byte streams, including keys unknown to this plugin.
+            Files.write(ROOT.resolve(key + ".reloaded"), bytes, StandardOpenOption.CREATE_NEW);
+        }
     }
 
     private static int countLocal(BlockMenu menu, ItemStack item) {

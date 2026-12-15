@@ -1,4 +1,5 @@
 """Check the completed seed and restart logs from the disposable Quantum production probe."""
+import json
 from pathlib import Path
 import re
 import sys
@@ -22,6 +23,7 @@ FAULT = re.compile(
 
 
 def verify(root):
+    from compare_native_nbt import compare
     pids = set()
     for phase in ("seed", "verify"):
         marker = (root / "quantum-probe" / (phase + ".pass")).read_text().strip()
@@ -42,6 +44,21 @@ def verify(root):
         if lines != expected:
             raise ValueError(f"{phase} ledger mismatch {lines!r}")
         print(marker, *lines, sep="\n")
+
+
+    evidence = {}
+    for case in SCENARIOS:
+        for role in ("fish", "binding", "template"):
+            key = case + "." + role
+            directory = root / "quantum-probe"
+            evidence[key] = compare((directory / key).read_bytes(), (directory / (key + ".reloaded")).read_bytes())
+    (root / "native-items.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    errors = {k: v["typed_differences"] for k, v in evidence.items()
+              if not v["typed_tree_equal_ignoring_compound_order_only"] or v["typed_differences"]}
+    print("Native items checked", len(evidence), "byte-identical",
+          sum(v["compressed_bytes_equal"] for v in evidence.values()), "typed mismatches", len(errors))
+    if errors:
+        raise ValueError("Native item changed " + json.dumps(errors)[:4000])
 
 
 if __name__ == "__main__":
