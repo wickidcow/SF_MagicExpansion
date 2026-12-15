@@ -25,6 +25,7 @@ MAP = "plugins/Slimefun/item-models.yml"
 DB = "plugins/Networks/CargoStorageUnits.db"
 CANARY = "plugins/native-drawer-doctor-quantum-template.bin"
 NAME = "drawer-doctor-disposable"
+BLOCKS = "data-storage/Slimefun/block-storage.db"
 JAVA = Path(os.environ["JAVA_HOME"]) / "bin"
 SOURCE = "95cd17f501789accbb220de0167e5bdf90c6aeeb"
 BUILD = os.environ['PAPER_TARGET']
@@ -124,6 +125,19 @@ def execute(root, java, stage):
     return pid
 
 
+def inventory(root):
+    # Hash every persistent file, including data-storage, SQLite sidecars, world IDs,
+    # server settings and the plugins directory. Paper supplies its own runtime.
+    return {p.relative_to(root).as_posix(): sha(p) for item in sorted(root.iterdir())
+            if item.name not in ('server.jar', 'libraries', 'versions', 'cache')
+            for p in ([item] if item.is_file() else sorted(item.rglob('*'))) if p.is_file()}
+
+
+def check_image(root, files):
+    for name, digest in files.items():
+        require(sha(root / name) == digest, 'Stopped file changed: ' + name)
+
+
 def transfer(root, java, stage):
     if stage != 'seed':
         return execute(root, java, stage)
@@ -136,20 +150,26 @@ def transfer(root, java, stage):
     execute(OLD, java, 'baseline')
     require(owner.snapshot(OLD / DB) == before, 'Old baseline changed the ledger')
     # Freeze the whole stopped server. Both restoration and upgrade come from this same image.
+    files = inventory(OLD)
+    require(all(k in files for k in (BLOCKS, DB, MAP, CANARY)) and any(k.startswith(NAME + '/') for k in files)
+            and (OLD / BLOCKS).stat().st_size > 0, 'Incomplete Slimefun, Networks or world backup')
+    audit['backup'] = {'files': len(files), 'block_storage': files[BLOCKS],
+                       'manifest': hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()}
     shutil.copytree(OLD, COPY)
-    require(owner.snapshot(COPY / DB) == before, 'Backup differs')
-    # Evidence files from the public seed are deliberately kept out of the ordinary plugin directory.
-    for item in COPY.glob(NAME+'*'):
-        if item.is_dir():
-            shutil.copytree(item, root / item.name)
+    check_image(COPY, files)
     plugins = root / 'plugins'
-    for name in ('Slimefun','Networks'):
-        shutil.copytree(COPY / 'plugins' / name, plugins / name)
-    for key in ['native-drawer-doctor-ids.properties','native-drawer-doctor-wire-before.txt', Path(CANARY).name]:
-        shutil.copyfile(COPY / 'plugins' / key, plugins / key)
     saved_probe = TOP / 'candidate-doctor.jar'
     shutil.copyfile(plugins / PROBE, saved_probe)
-    shutil.copyfile(COPY / 'plugins' / PROBE, plugins / PROBE)
+    # Overlay the whole stopped image except the target's Paper runtime.
+    # Verify the image before swapping only the two application jars.
+    shutil.copytree(COPY, root, dirs_exist_ok=True,
+                    ignore=lambda folder, _: ('server.jar', 'libraries', 'versions', 'cache')
+                    if Path(folder) == COPY else ())
+    check_image(root, files)
+    require(owner.snapshot(root / DB) == before, 'Backup differs')
+    shutil.copyfile(TOP / 'v84.jar', plugins / 'Slimefun.jar')
+    shutil.copyfile(TOP / 'v71.jar', plugins / 'Networks.jar')
+    print('STOPPED_IMAGE_VERIFIED', audit['backup'], flush=True)
     execute(root, java, 'ordinary')
     require(owner.snapshot(root / DB) == before, 'Unrequested migration on normal upgrade')
     with zipfile.ZipFile(TOP / 'v84.jar') as jar:
@@ -180,12 +200,17 @@ def main():
     owner.boot = transfer
     owner.main()
     after = owner.snapshot(CURRENT / DB)
-    old = owner.snapshot(COPY / DB)
+    old = owner.snapshot(OLD / DB)
     shutil.copyfile(COPY / 'plugins' / PROBE, CURRENT / 'plugins' / PROBE)
     for phase in ('admit','check'):
         execute(CURRENT, JAVA / 'java', phase)
         require(owner.snapshot(CURRENT / DB) == after, 'Drawer state changed after repair')
+    files = inventory(OLD)
+    require(hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+            == audit['backup']['manifest'], 'Historical server changed')
+    check_image(COPY, files)
     shutil.copytree(COPY, RESTORED)
+    check_image(RESTORED, files)
     execute(RESTORED, JAVA / 'java', 'restored')
     require(owner.snapshot(RESTORED / DB) == old == owner.snapshot(OLD / DB), 'Old restore differs')
     require(len(audit['processes'])==8, 'Eight fresh processes required')

@@ -81,6 +81,7 @@ final class OldQuantum {
         // Never replace, retire or manually reconstruct a recovered cache.
         final var cache = caches.get(location);
         if (cache == null) return false;
+        if (save != null && !save.isDone()) return false;
         final byte[] original = Files.readAllBytes(TEMPLATE);
         final boolean inserting = (seed || admit) && save == null;
         synchronized (cache) {
@@ -120,7 +121,6 @@ final class OldQuantum {
             return false;
         }
         if (save != null) {
-            if (!save.isDone()) return false;
             save.join();
             location.getWorld().save();
         }

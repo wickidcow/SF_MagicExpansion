@@ -37,6 +37,7 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
     private boolean created;
     private boolean seeded;
     private boolean requested;
+    private int awaitingBlock;
     private String phase;
 
     private Path file(String name) {
@@ -161,7 +162,13 @@ public final class NativeDrawerDoctorProbe extends JavaPlugin {
         StorageUnitData first = DataStorage.getCachedStorageData(id("placed")).orElseThrow();
         StorageUnitData second = DataStorage.getCachedStorageData(id("portable")).orElseThrow();
         var block = StorageCacheUtils.getBlock(placed());
-        require(block != null && DRAWER.equals(block.getSfId()), "Placed drawer world record changed");
+        if (block == null) {
+            require(++awaitingBlock <= 100, "Missing Slimefun drawer record in " + placed().getWorld().getUID());
+            return false;
+        }
+        require(DRAWER.equals(block.getSfId()), "Unexpected drawer ID " + block.getSfId());
+        require(placed().getBlock().getType() == SlimefunItem.getById(DRAWER).getItem().getType(),
+            "Placed drawer material changed");
         require(first.isPlaced() && !second.isPlaced(), "Placed/portable identities changed");
         require(first.getOwner().getUniqueId().equals(OWNER) && second.getOwner().getUniqueId().equals(OWNER),
             "Drawer owners changed");
