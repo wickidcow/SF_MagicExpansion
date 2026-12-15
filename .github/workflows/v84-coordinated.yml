@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           mkdir -p audit/classes/item-catalog audit/classes/machine-transaction audit/classes/generator-behavior audit/classes/power-relay audit/classes/stacked-vivarium audit/classes/novelty-container
           git rev-parse HEAD > audit/validation-commit.txt
-          echo b0dcdf07c64fd794ae7c9c82056bcc2c9075fcf5 > audit/source-commit.txt
+          echo 86ca6fd11ca898d7ad717611a726f3aa6c546635 > audit/source-commit.txt
           bash scripts/install_slimefun_api.sh > audit/build.log 2>&1
           mvn -B -ntp -Dpaper.version=1.21.11-R0.1-SNAPSHOT clean verify >> audit/build.log 2>&1 || { tail -n 120 audit/build.log; exit 1; }
           mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt >> audit/build.log 2>&1
@@ -71,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:src)" = "b0ef87d0d6256f7fa6fc871b8450ad8a43da9d65"
+          test "$(git rev-parse HEAD:src)" = "459b3b9c870ee57a09bf6891d82f6c71c613c016"
           python3 scripts/v84_fixture.py
       - uses: actions/upload-artifact@v7
         with:

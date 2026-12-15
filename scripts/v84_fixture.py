@@ -156,12 +156,11 @@ network_pin = next(r.copy() for r in lock['releases'] if r['slug'] == 'networkse
 network_pin.update(plugin_version='1.0.71', bytes=len(network), sha256=sha(network), asset=pins[2][-1])
 verify_binary(network, network_pin)
 replace(network_pin['repository'], pins[2][-1], '1.0.71', pins[2][2], network)
-magic_name = 'SF_MagicExpansion1.1.23.jar'
+magic_name = 'SF_MagicExpansion1.1.24.jar'
 # Keep the exact published Magic control from 49431535988 separate.
 # Cross-check the PR binary against the canonical JAR used in the native two-JVM test.
-magic = ['SF_MagicExpansion', 49436492110, 'b0dcdf07c64fd794ae7c9c82056bcc2c9075fcf5', 16832195660, 'fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322', magic_name]
-native = ['SF_MagicExpansion', 49435424242, '41a2716a0157b861eab6eed1419908a4f595e2f4',
-          16831935275, 'fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322', magic_name]
+magic = ['SF_MagicExpansion', 49442121779, '86ca6fd11ca898d7ad717611a726f3aa6c546635', 16834716378, '06d3017a872f72d75fdb7daac258f2eab782bae10c71fa2036fc5bc0640dadc2', 'SF_MagicExpansion1.1.24.jar']
+native = ['SF_MagicExpansion', 49441595825, 'eb1d6c7437e653398f1ca7ca2eb584b9d838824a', 16833119943, '06d3017a872f72d75fdb7daac258f2eab782bae10c71fa2036fc5bc0640dadc2', 'SF_MagicExpansion1.1.24.jar']
 
 
 def contents(raw):
@@ -173,6 +172,11 @@ def contents(raw):
 candidate = artifact(magic)
 assert candidate == artifact(native)
 print("MAGIC_NATIVE_AND_PR_BYTE_MATCH", sha(candidate), flush=True)
+magic_pin = next(r.copy() for r in lock['releases'] if r['slug'] == 'magicexpansion')
+assert magic_pin['jar'] == 'SF_MagicExpansion1.1.23.jar' and magic_name not in files
+magic_pin.update(plugin_version='1.1.24', bytes=len(candidate), sha256=sha(candidate),
+                 asset=magic_name, jar=magic_name)
+verify_binary(candidate, magic_pin)
 payload = contents(candidate)
 for label, other in [('rebuilt', (Path('target') / magic_name).read_bytes())]:
     same = contents(other)
@@ -182,8 +186,9 @@ for label, other in [('rebuilt', (Path('target') / magic_name).read_bytes())]:
 pins.extend([magic, native])
 for mode in ('candidate',):
     if mode == 'candidate':
-        replace('wickidcow/SF_MagicExpansion', magic_name, '1.1.23',
+        replace('wickidcow/SF_MagicExpansion', magic_name, '1.1.24',
                 magic[2], candidate)
+    assert 'SF_MagicExpansion1.1.23.jar' not in files and files[magic_name] == candidate
     manifest.update(build_mode='qualification-only', release_eligible=False,
                     magic_mode=mode, qualification_inputs=pins)
     files['SF_ADDON_MANIFEST.json'] = json.dumps(manifest, indent=2).encode()
