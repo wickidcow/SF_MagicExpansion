@@ -5,6 +5,8 @@ import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -15,6 +17,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.Chest;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -100,6 +103,7 @@ public final class PhysicalHistory extends JavaPlugin {
             catalog.add(id + "\t" + item.getAddon().getName() + "\t" + item.getItem().getType());
         }
         Files.write(HOME.resolve(stage + "-catalog.tsv"), catalog, StandardOpenOption.CREATE_NEW);
+        verifyConfiguration();
         if (seed) {
             keys.addAll(registry.keySet());
             keys.add(GEO);
@@ -117,6 +121,32 @@ public final class PhysicalHistory extends JavaPlugin {
         uranium = NativeProducer.uranium();
         require("SMALL_URANIUM".equals(id(uranium)), "Unrecognized native quarry output");
         results.add("key\towner\tmaterial\tamount\tstorage\tfresh\tmodel_before\tmodel_after\tsync\tmerge");
+    }
+
+    private void verifyConfiguration() throws Exception {
+        var before = new YamlConfiguration();
+        var after = new YamlConfiguration();
+        Path file = Path.of("plugins/Slimefun/item-models.yml");
+        before.load(Path.of("preboot.yml").toFile());
+        after.load(file.toFile());
+        int preserved = 0;
+        int zeros = 0;
+        for (String key : before.getKeys(true)) {
+            if (before.isConfigurationSection(key)) continue;
+            require(java.util.Objects.equals(before.get(key), after.get(key)), "Existing model changed " + key);
+            preserved++;
+        }
+        for (String key : after.getKeys(true)) {
+            if (after.isConfigurationSection(key) || before.isSet(key)) continue;
+            if (seed && key.equals("_SLIMEFUN_LEGACY_MIGRATIONS.DEEPCORE_PAXEL_VISUAL_SEPARATION")
+                    && Boolean.TRUE.equals(after.get(key))) continue;
+            require(Integer.valueOf(0).equals(after.get(key)), "Unexpected automatic model " + key);
+            zeros++;
+        }
+        require(preserved > 1000, "Empty model file");
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+        Files.writeString(HOME.resolve(stage + ".map"), hash + " " + preserved + " " + zeros,
+            StandardOpenOption.CREATE_NEW);
     }
 
     private Inventory chest(int i) {

@@ -133,8 +133,15 @@ def compile_probe():
 
 
 def boot(root, phase, frozen, audit):
-    inputs = frozen | {MAP_PATH: MAP[84 if phase in ("sync", "replay") else 83]}
+    # Only seed and sync start from an explicitly installed bundled YAML. For
+    # every intervening restart require the exact file the previous JVM left.
+    if phase in ("seed", "sync"):
+        expected = MAP[83 if phase == "seed" else 84]
+    else:
+        expected = next(reversed(audit["boots"].values()))["map_after"]
+    inputs = frozen | {MAP_PATH: expected}
     require(all(sha(root / k) == h for k, h in inputs.items()), "Installed file mismatch " + phase)
+    shutil.copyfile(root / MAP_PATH, root / "preboot.yml")
     path = EVIDENCE / (phase + "-console.log")
     with path.open("x") as stream:
         proc = subprocess.Popen([str(JAVA / "java"), "-Xms384M", "-Xmx3400M",
@@ -169,7 +176,10 @@ def boot(root, phase, frozen, audit):
         r"\bERROR\b|NoClassDefFoundError|NoSuchMethodError|Accessing poi chunk off-main|Thread failed main thread check"
         r"|Server thread dump|Watchdog Thread|A single server tick took|unclean database shutdown", l, re.I)]
     require(all(sha(root / k) == h for k, h in frozen.items()), "Installed plugin changed")
-    result = dict(pid=proc.pid, inputs=inputs, errors=errors, map_after=sha(root / MAP_PATH),
+    seen_map, preserved, zeroes = (root / "history" / (phase + ".map")).read_text().split()
+    require(seen_map == sha(root / MAP_PATH), "Map changed after registration " + phase)
+    result = dict(pid=proc.pid, inputs=inputs, errors=errors, map_after=seen_map,
+                  retained_mappings=int(preserved), added_zero_defaults=int(zeroes),
                   total=sum(int(r["amount"]) for r in rows), slots=len(rows),
                   counts={k: dict(Counter(r[k] for r in rows)) for k in ("storage", "fresh", "sync", "merge")})
     audit["boots"][phase] = result
