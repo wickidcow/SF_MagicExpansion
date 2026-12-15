@@ -1,0 +1,152 @@
+name: v84 Tier 14 storage and flat world controls
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths: ['.github/workflows/v84-tier14.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  purpur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/SF_NetworksExp
+          ref: c98f7ff1952380b9e30b6c73cce18ebdc3e68d68
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify immutable input files and exact test source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = "174f7675ed5cf17731001cedef874559cf26f4e7"
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > core.jar
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > addon.jar
+          echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  core.jar" | sha256sum -c
+          echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  addon.jar" | sha256sum -c
+      - name: Generate genuine Purpur 1.21.11 forward fixtures and verify tier 14
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 240 --retry 3 https://api.purpurmc.org/v2/purpur/1.21.11/2568/download -o server.jar
+          python3 scripts/quantum_restart_runtime_probe.py core.jar addon.jar server.jar out/restart
+      - name: Check complete logs of both stopped JVMs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, json
+          from pathlib import Path
+          root = Path('out/restart')
+          rec = json.loads((root/'native-quantum-long-restart-evidence.json').read_bytes())
+          assert rec['tier']==14 and rec['cold_cache'] and rec['seed_pid']!=rec['verify_pid']
+          assert rec['stored_before_and_after_restart']==70368744177665
+          assert rec['stored_after_next_admission']==70368744177666 and rec['unchanged_output']==17
+          for path in [root/'seed-console.log',root/'verify-console.log',*Path('out').glob('crafter/console.log')]:
+              text = path.read_text()
+              errors = [s for s in text.splitlines() if re.search(r' (?:ERROR|FATAL|SEVERE)\]|No key layers|Thread failed main thread check|Accessing poi chunk off-main|Error executing task on Server|Watchdog Thread|Server thread dump|NoClassDefFoundError|NoSuchMethodError',s)]
+              if errors or 'All RegionFile I/O tasks to complete' not in text:
+                  raise ValueError((path,errors[:4]))
+              print(path,'complete')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tier14-purpur-2568
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            out/restart/*.log
+            out/restart/*.txt
+            out/restart/*.json
+            out/restart/plugins/*.bin
+            out/restart/plugins/native-*/*
+            out/crafter/*.log
+            out/crafter/*.json
+            out/crafter/plugins/*.txt
+  paper:
+    needs: purpur
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [176, 194]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/SF_NetworksExp
+          ref: c98f7ff1952380b9e30b6c73cce18ebdc3e68d68
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify immutable input files and exact test source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = "174f7675ed5cf17731001cedef874559cf26f4e7"
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > core.jar
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > addon.jar
+          echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  core.jar" | sha256sum -c
+          echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  addon.jar" | sha256sum -c
+      - uses: actions/download-artifact@v8
+        with:
+          name: tier14-purpur-2568
+          path: previous
+      - name: Verify cold storage, legacy metadata and exact next admission
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          set -euo pipefail
+          agent='SF_NetworksExp-CI/1.0 (https://github.com/wickidcow/SF_NetworksExp)'
+          curl -fsSL --retry 3 --max-time 120 -A "$agent" https://fill.papermc.io/v3/projects/paper/versions/26.3/builds -o builds.json
+          suffix=
+          if [[ "$BUILD" == 194 ]]; then suffix=_194; fi
+          python3 "scripts/prepare_paper_26_3${suffix}_runtime.py" builds.json server.json url.txt checksum.txt
+          curl -fsSL --max-time 240 --retry 3 -A "$agent" "$(cat url.txt)" -o server.jar
+          echo "$(cat checksum.txt)  server.jar" | sha256sum -c
+          if [[ "$BUILD" == 194 ]]; then
+            python3 scripts/crafter_manager_runtime_probe_194.py core.jar addon.jar server.jar out/crafter server.json
+          fi
+          python3 "scripts/quantum_restart_runtime_probe${suffix}.py" core.jar addon.jar server.jar out/restart server.json \
+            previous/restart/plugins/native-map-tint-item.bin previous/restart/plugins/native-nondefault-fire-resistance-item.bin
+      - name: Check complete logs of both stopped JVMs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, json
+          from pathlib import Path
+          root = Path('out/restart')
+          rec = json.loads((root/'native-quantum-long-restart-evidence.json').read_bytes())
+          assert rec['tier']==14 and rec['cold_cache'] and rec['seed_pid']!=rec['verify_pid']
+          assert rec['stored_before_and_after_restart']==70368744177665
+          assert rec['stored_after_next_admission']==70368744177666 and rec['unchanged_output']==17
+          for path in [root/'seed-console.log',root/'verify-console.log',*Path('out').glob('crafter/console.log')]:
+              text = path.read_text()
+              errors = [s for s in text.splitlines() if re.search(r' (?:ERROR|FATAL|SEVERE)\]|No key layers|Thread failed main thread check|Accessing poi chunk off-main|Error executing task on Server|Watchdog Thread|Server thread dump|NoClassDefFoundError|NoSuchMethodError',s)]
+              if errors or 'All RegionFile I/O tasks to complete' not in text:
+                  raise ValueError((path,errors[:4]))
+              print(path,'complete')
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tier14-paper-${{ matrix.build }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            out/restart/*.log
+            out/restart/*.txt
+            out/restart/*.json
+            out/restart/plugins/*.bin
+            out/restart/plugins/native-*/*
+            out/crafter/*.log
+            out/crafter/*.json
+            out/crafter/plugins/*.txt
