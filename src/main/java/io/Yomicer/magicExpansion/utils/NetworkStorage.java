@@ -8,6 +8,8 @@ import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import io.Yomicer.magicExpansion.utils.compat.ItemStackHelper;
+import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetComponent;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Location;
@@ -20,6 +22,8 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -519,6 +523,12 @@ public final class NetworkStorage {
         }
     }
 
+    /** Check ownership before any remote cache lookup. Never load a bound chunk. */
+    public static boolean canAccess(Location location) {
+        return location.getWorld() != null && Bukkit.isOwnedByCurrentRegion(location)
+                && location.getWorld().isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+    }
+
     private static final String OUTPUT_HOLD_KEY = "magic_quantum_output_hold_v1";
     private static final Set<Location> OUTPUT_HOLDS = ConcurrentHashMap.newKeySet();
 
@@ -530,15 +540,24 @@ public final class NetworkStorage {
     }
 
     public static void holdQuantumOutput(Location source, UncertainBlockDeposit failure) {
-        OUTPUT_HOLDS.add(source.clone());
+        hold(source, StorageCacheUtils.getBlock(source), failure.getMessage(), failure);
+    }
+
+    private static void hold(Location source, SlimefunBlockData owner, String detail, Throwable failure) {
+        if (!OUTPUT_HOLDS.add(source.clone())) return;
         MagicExpansion.getInstance().getLogger().log(Level.SEVERE,
                 "Quantum production held for manual reconciliation at " + source
-                        + "; no automatic output fallback, energy guess or rollback.", failure);
+                        + " (" + detail + "). Output and automatic retries are suspended.", failure);
         try {
             SlimefunBlockData data = StorageCacheUtils.getBlock(source);
-            if (data != null && data.isDataLoaded() && !data.isPendingRemove()
+            if (data != null && data == owner && data.isDataLoaded() && !data.isPendingRemove()
                     && data.getData(OUTPUT_HOLD_KEY) == null) {
-                data.setData(OUTPUT_HOLD_KEY, failure.getMessage());
+                data.setData(OUTPUT_HOLD_KEY, detail);
+                if (!detail.equals(data.getData(OUTPUT_HOLD_KEY))) {
+                    throw new IllegalStateException("Source marker readback failed");
+                }
+            } else if (data != owner || data == null || data.isPendingRemove() || !data.isDataLoaded()) {
+                throw new IllegalStateException("Original source unavailable");
             }
         } catch (RuntimeException markerFailure) {
             // The process-local hold remains active. Core setData is not a durable
@@ -548,9 +567,94 @@ public final class NetworkStorage {
         }
     }
 
+    /**
+     * A non-negative result is the only quantity eligible for local output.
+     * A negative result stops this cycle, including any local fallback.
+     */
+    public static long produceQuantum(BlockMenu menu, EnergyNetComponent machine, int cost,
+                                      Location target, ItemStack template, long offered, boolean exact) {
+        Location source = menu.getLocation();
+        if (offered <= 0 || cost <= 0 || !canAccess(source) || !canAccess(target)) return -1;
+        SlimefunBlockData owner = StorageCacheUtils.getBlock(source);
+        if (owner == null || !ownsSource(source, owner, menu, machine)) return -1;
+        long before = machine.getChargeLong(source, owner);
+        if (before < cost) return -1;
+
+        // Never nest the source monitor around a foreign cache operation.
+        long remainder;
+        try {
+            remainder = depositBlock(target, template, offered, exact);
+        } catch (UncertainBlockDeposit failure) {
+            hold(source, owner, failure.getMessage() + ", energyBefore=" + before + ", cost=" + cost, failure);
+            return -1;
+        }
+        try {
+            synchronized (owner) {
+                if (!ownsSource(source, owner, menu, machine) || machine.getChargeLong(source, owner) != before) {
+                    throw new IllegalStateException("Source changed during Quantum production");
+                }
+                if (remainder == offered) return remainder;
+                machine.removeCharge(source, (long) cost, owner);
+                if (!ownsSource(source, owner, menu, machine) || machine.getChargeLong(source, owner) != before - cost
+                        || !Long.toString(before - cost).equals(owner.getData("energy-charge"))) {
+                    throw new IllegalStateException("Quantum energy debit could not be verified");
+                }
+                return remainder;
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            hold(source, owner, "target=" + target + ", offered=" + offered + ", remaining=" + remainder
+                    + ", energyBefore=" + before + ", cost=" + cost, failure);
+            return -1;
+        }
+    }
+
+    private static boolean ownsSource(Location source, SlimefunBlockData owner, BlockMenu menu,
+                                      EnergyNetComponent machine) {
+        return owner.isDataLoaded() && !owner.isPendingRemove() && owner.getBlockMenu() == menu
+                && StorageCacheUtils.getBlock(source) == owner && SlimefunItem.getById(owner.getSfId()) == machine
+                && !OUTPUT_HOLDS.contains(source) && owner.getData(OUTPUT_HOLD_KEY) == null;
+    }
+
+    // Resolve once per cache class, including the optional historical int-only
+    // integration. Do not catch a missing bulk method on every production tick.
+    private record Access(Method item, Method amount, Method limit, Method voidMode,
+                          Method bulk, Method input, Method sync) {
+        static Access resolve(Class<?> cache) throws ReflectiveOperationException {
+            Class<?> storage = Class.forName(QUANTUM_STORAGE_BLOCK_CLASS);
+            Class<?> type = cache;
+            // Use the API's declared parameter for derived cache implementations.
+            while (type.getSuperclass() != null && !type.getName().equals(
+                    "io.github.sefiraat.networks.network.stackcaches.QuantumCache")) {
+                type = type.getSuperclass();
+            }
+            if (type == Object.class) type = cache;
+            Method bulk = null;
+            Method input = null;
+            try {
+                bulk = storage.getMethod("tryInputAmount", Location.class, ItemStack.class,
+                        long.class, type, boolean.class);
+            } catch (NoSuchMethodException absent) {
+                input = storage.getMethod("tryInputItem", Location.class, ItemStack[].class, type);
+            }
+            return new Access(type.getMethod("getItemStack"), type.getMethod("getAmountLong"),
+                    type.getMethod("getLimitLong"), type.getMethod("isVoidExcess"), bulk, input,
+                    storage.getMethod("syncBlock", Location.class, type));
+        }
+    }
+
+    private static final ClassValue<Access> ACCESS = new ClassValue<>() {
+        @Override protected Access computeValue(Class<?> type) {
+            try {
+                return Access.resolve(type);
+            } catch (ReflectiveOperationException unavailable) {
+                throw new IllegalStateException("Unsupported Quantum Storage API", unavailable);
+            }
+        }
+    };
+
     private static long depositBlock(Location location, ItemStack prototype, long outputAmount, boolean exact) {
         if (outputAmount <= 0L) return 0L;
-        if (prototype.getType().isAir()) return outputAmount;
+        if (prototype.getType().isAir() || !canAccess(location)) return outputAmount;
         try {
             Class<?> cls = Class.forName(QUANTUM_STORAGE_BLOCK_CLASS);
             Map<?, ?> caches = (Map<?, ?>) cls.getMethod("getCaches").invoke(null);
@@ -560,34 +664,26 @@ public final class NetworkStorage {
             synchronized (cache) {
                 SlimefunBlockData data = StorageCacheUtils.getBlock(location);
                 if (caches.get(location) != cache || data == null || !data.isDataLoaded()
-                        || data.isPendingRemove()) return outputAmount;
-                Class<?> type = cache.getClass();
-                ItemStack stored = (ItemStack) type.getMethod("getItemStack").invoke(cache);
+                        || data.isPendingRemove() || !cls.isInstance(SlimefunItem.getById(data.getSfId()))) {
+                    return outputAmount;
+                }
+                var access = ACCESS.get(cache.getClass());
+                ItemStack stored = (ItemStack) access.item().invoke(cache);
                 if (stored == null || stored.getType().isAir()
                         || !SlimefunUtils.isItemSimilar(prototype, stored, true)) return outputAmount;
 
                 // Resolve all API shapes before the first mutation.
-                var amountReader = type.getMethod("getAmountLong");
-                var limitReader = type.getMethod("getLimitLong");
-                var voidReader = type.getMethod("isVoidExcess");
+                var amountReader = access.amount();
+                var limitReader = access.limit();
+                var voidReader = access.voidMode();
                 long initial = ((Number) amountReader.invoke(cache)).longValue();
                 long limit = ((Number) limitReader.invoke(cache)).longValue();
                 boolean voidExcess = (boolean) voidReader.invoke(cache);
-
-                // The new optional API is selected before any mutating call.
-                // Once invoked, even an exception may mean it accepted output.
-                // Never replay that offer through the historical int API.
-                java.lang.reflect.Method bulk = null;
-                try {
-                    bulk = cls.getMethod("tryInputAmount", Location.class, ItemStack.class,
-                            long.class, type, boolean.class);
-                } catch (NoSuchMethodException absent) {
-                    // Older Networks releases retain their existing int path.
-                }
+                var bulk = access.bulk();
                 if (bulk != null) {
-                    final var bulkMethod = bulk;
-                    if (bulkMethod.getReturnType() != long.class) return outputAmount;
-                    QuantumDepositReceipt.BulkPort bulkPort = new QuantumDepositReceipt.BulkPort() {
+                    String baseline = data.getData("stored_amount");
+                    if (bulk.getReturnType() != long.class) return outputAmount;
+                    class Bulk implements QuantumDepositReceipt.BulkPort, QuantumDepositReceipt.InterruptedWrite {
                         private void requireCurrent() throws ReflectiveOperationException {
                             if (caches.get(location) != cache || StorageCacheUtils.getBlock(location) != data
                                     || !data.isDataLoaded() || data.isPendingRemove()
@@ -599,7 +695,39 @@ public final class NetworkStorage {
 
                         @Override public long insert(long offered) throws ReflectiveOperationException {
                             requireCurrent();
-                            return (long) bulkMethod.invoke(null, location, prototype.clone(), offered, cache, exact);
+                            try {
+                                return (long) bulk.invoke(null, location, prototype.clone(), offered, cache, exact);
+                            } catch (InvocationTargetException interrupted) {
+                                if (!(interrupted.getCause() instanceof RuntimeException)) throw interrupted;
+                                try {
+                                    return QuantumDepositReceipt.reconcile(offered, initial, limit, voidExcess,
+                                            exact, baseline, this);
+                                } catch (ReflectiveOperationException | RuntimeException | LinkageError unresolved) {
+                                    interrupted.addSuppressed(unresolved);
+                                    throw interrupted;
+                                }
+                            }
+                        }
+
+                        @Override public long currentAmount() throws ReflectiveOperationException {
+                            if (!Thread.holdsLock(cache) || access.item().invoke(cache) != stored
+                                    || !SlimefunUtils.isItemSimilar(prototype, stored, true)) {
+                                throw new IllegalStateException("Quantum template changed");
+                            }
+                            return amount();
+                        }
+
+                        @Override public String storedAmount() {
+                            return data.getData("stored_amount");
+                        }
+
+                        @Override public void syncExisting() throws ReflectiveOperationException {
+                            requireCurrent();
+                            access.sync().invoke(null, location, cache);
+                            requireCurrent();
+                            if (!Boolean.toString(voidExcess).equals(data.getData("void_excess"))) {
+                                throw new IllegalStateException("Quantum void setting changed");
+                            }
                         }
 
                         @Override public long amount() throws ReflectiveOperationException {
@@ -612,16 +740,16 @@ public final class NetworkStorage {
                                 throw new IllegalStateException("Quantum bulk sync receipt disagrees with live cache");
                             }
                         }
-                    };
+                    }
                     try {
-                        return QuantumDepositReceipt.depositBulk(outputAmount, initial, limit, voidExcess, exact, bulkPort);
+                        return QuantumDepositReceipt.depositBulk(outputAmount, initial, limit, voidExcess, exact, new Bulk());
                     } catch (QuantumDepositReceipt.Uncertain uncertain) {
                         throw new UncertainBlockDeposit(location, uncertain);
                     }
                 }
 
-                var inputMethod = cls.getMethod("tryInputItem", Location.class, ItemStack[].class, type);
-                var syncMethod = cls.getMethod("syncBlock", Location.class, type);
+                var inputMethod = access.input();
+                var syncMethod = access.sync();
                 QuantumDepositReceipt.Port port = new QuantumDepositReceipt.Port() {
                     private void requireCurrent() throws ReflectiveOperationException {
                         if (caches.get(location) != cache || StorageCacheUtils.getBlock(location) != data
@@ -648,6 +776,8 @@ public final class NetworkStorage {
 
                     @Override public void sync() throws ReflectiveOperationException {
                         requireCurrent();
+                        // Networks 1.0.70 already syncs in tryInputItem.
+                        if (Long.toString(amount()).equals(data.getData("stored_amount"))) return;
                         syncMethod.invoke(null, location, cache);
                         long observed = amount();
                         // The maintained Networks implementation syncs this cache

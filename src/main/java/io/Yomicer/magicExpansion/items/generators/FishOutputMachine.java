@@ -187,12 +187,16 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
 
             @Override
             public void tick(Block b, SlimefunItem sf, SlimefunBlockData data) {
-                FishOutputMachine.this.tick(b);
+                if (NetworkStorage.canAccess(b.getLocation()) && data != null && data.isDataLoaded()
+                        && !data.isPendingRemove() && StorageCacheUtils.getBlock(b.getLocation()) == data) {
+                    FishOutputMachine.this.tick(b);
+                }
             }
 
             @Override
             public boolean isSynchronized() {
-                return false;
+                // Run inventory, energy and storage mutations on the owner thread.
+                return true;
             }
         });
     }
@@ -314,7 +318,8 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
                             int z = container.get(KEY_Z, PersistentDataType.INTEGER);
 
                             Location targetLocation = new Location(world, x, y, z);
-                            SlimefunItem sfItem = StorageCacheUtils.getSlimefunItem(targetLocation);
+                            SlimefunItem sfItem = NetworkStorage.canAccess(targetLocation)
+                                    ? StorageCacheUtils.getSlimefunItem(targetLocation) : null;
 
                             if (sfItem != null) {
                                 if (sfItem instanceof CargoCoreMore) {
@@ -329,19 +334,10 @@ public class FishOutputMachine extends MenuBlock implements EnergyNetComponent, 
                                         outItems.setAmount(remaining);
                                     }
                                 } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
-                                    // 虚空之触绑定网络量子存储方块：直接存入该方块缓存
-                                    final long leftover;
-                                    try {
-                                        leftover = NetworkStorage.storeToQuantumStorageBlock(targetLocation, outItems);
-                                    } catch (NetworkStorage.UncertainBlockDeposit failure) {
-                                        NetworkStorage.holdQuantumOutput(block.getLocation(), failure);
-                                        return;
-                                    }
-                                    if (leftover < outItems.getAmount()) {
-                                        removeCharge(block.getLocation(), getEnergyConsumption());
-                                        chargeTaken = true; // 外部存储已扣电
-                                    }
-                                    // 外部存储已存满：剩余(leftover)回落到输出槽输出，不再丢弃
+                                    long leftover = NetworkStorage.produceQuantum(inv, this, getEnergyConsumption(),
+                                            targetLocation, outItems, outItems.getAmount(), false);
+                                    if (leftover < 0) return;
+                                    chargeTaken = leftover < outItems.getAmount();
                                     if (leftover > 0) {
                                         outItems.setAmount((int) Math.min(leftover, Integer.MAX_VALUE));
                                         // 不 return，继续走下方输出槽分支
