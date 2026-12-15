@@ -52,7 +52,11 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         BEFORE_ADD(10, 10, true, true),
         RETIRED(10, 10, true, false),
         VOID(64, 64, false, false),
-        NO_SPACE(60, 60, false, false);
+        NO_SPACE(60, 60, false, false),
+        PARTIAL_EXACT(10, 29, true, false),
+        VOID_LOST_RETURN(60, 64, true, false),
+        ENERGY_MOVED(10, 30, true, false),
+        FALSE_SUCCESS(10, 10, true, true);
 
         final long initial, expected;
         final boolean held, normal;
@@ -71,7 +75,7 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         int calls;
 
         private InterruptedCache(Case scenario, Location destination, ItemStack item) {
-            super(item, scenario.initial, 64L, false, false);
+            super(item, scenario.initial, 64L, scenario == Case.VOID_LOST_RETURN, false);
             this.scenario = scenario;
             this.destination = destination;
         }
@@ -79,6 +83,20 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         @Override
         public synchronized long increaseMatchingAmountLong(ItemStack item, long quantity, boolean exact) {
             check(++calls == 1 && quantity == 20 && exact != scenario.normal, "Repeated or malformed offer");
+            if (scenario == Case.PARTIAL_EXACT) {
+                // Reproduce the original #63 fault, including the inconsistent partial receipt.
+                check(super.increaseMatchingAmountLong(item, quantity - 1, true) == 0, "Partial setup");
+                return 1;
+            }
+            if (scenario == Case.FALSE_SUCCESS) return 0;
+            if (scenario == Case.ENERGY_MOVED) {
+                long left = super.increaseMatchingAmountLong(item, quantity, exact);
+                var source = destination.clone().subtract(1, 0, 0);
+                var data = StorageCacheUtils.getBlock(source);
+                var machine = (EnergyNetComponent) SlimefunItem.getById(data.getSfId());
+                machine.setCharge(source, ENERGY - 1, data);
+                return left;
+            }
             if (scenario == Case.RETIRED) {
                 QuantumCache replacement = new QuantumCache(getItemStack().clone(), 10L, 64L, false, false);
                 check(NetworkQuantumStorage.getCaches().replace(destination, this, replacement), "Retire failed");
@@ -86,7 +104,9 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
             } else if (scenario != Case.BEFORE_ADD) {
                 long remainder = super.increaseMatchingAmountLong(item, quantity, exact);
                 check(remainder == (scenario == Case.SPLIT ? 10 : 0), "Unexpected native remainder");
-                if (scenario == Case.AFTER_SYNC) NetworkQuantumStorage.syncBlock(destination, this);
+                if (scenario == Case.AFTER_SYNC || scenario == Case.VOID_LOST_RETURN) {
+                    NetworkQuantumStorage.syncBlock(destination, this);
+                }
             }
             throw new IllegalStateException("Injected Quantum interruption " + scenario);
         }
@@ -108,7 +128,7 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
     }
 
     private Location at(Case scenario, boolean target) {
-        return origin.clone().add(scenario.ordinal() * 2 + (target ? 1 : 0), 0, 0);
+        return origin.clone().add((scenario.ordinal() % 8) * 2 + (target ? 1 : 0), 0, scenario.ordinal() / 8 * 2);
     }
 
     private void start() {
@@ -255,14 +275,18 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         if (scenario.held) {
             String marker = from.getData(HOLD);
             check(marker != null && marker.contains("offered=20"), scenario + " lost incident");
+            check(marker.contains("energyBefore=" + ENERGY) && marker.contains("cost="), "Missing energy evidence");
             for (int i = 0; i < 3; i++) machine.getBlockTicker().tick(source.getBlock(), machine, from);
             check(marker.equals(from.getData(HOLD)), "Hold changed");
         }
         QuantumCache cache = NetworkQuantumStorage.getCaches().get(target);
         long charge = ((EnergyNetComponent) machine).getChargeLong(source, from);
         long cost = scenario.normal ? FishOutputMachine.ENERGY_CONSUMPTION : FishOutputMachineStack.ENERGY_CONSUMPTION;
-        check(charge == ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost), scenario + " energy " + charge);
-        check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == (scenario == Case.VOID)
+        long expectedEnergy = scenario == Case.ENERGY_MOVED ? ENERGY - 1
+                : ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost);
+        check(charge == expectedEnergy, scenario + " energy " + charge);
+        boolean voiding = scenario == Case.VOID || scenario == Case.VOID_LOST_RETURN;
+        check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == voiding
                 && Long.toString(scenario.expected).equals(to.getData("stored_amount")), scenario + " balance");
         checkItem(scenario, "fish", menu.getItemInSlot(49));
         checkItem(scenario, "binding", menu.getItemInSlot(50));

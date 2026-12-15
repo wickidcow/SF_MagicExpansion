@@ -1,4 +1,4 @@
-name: Native Quantum production recovery
+name: Native Quantum interruption and Fluffy Barrel conservation
 on:
   push:
     branches: ['validation/v84-networks-95cd17f5']
@@ -24,6 +24,13 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: core
+          persist-credentials: false
+          sparse-checkout: scripts/runtime/r135_fluffy_networks
       - name: Resolve the exact v84 and Networks 1.0.71 binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,8 +41,11 @@ jobs:
           gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16827988958/zip > jars/Networks.jar
           echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  jars/Slimefun.jar" | sha256sum -c
           echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  jars/Networks.jar" | sha256sum -c
-          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16831935275/zip > jars/MagicExpansion.jar
+          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16832195660/zip > jars/MagicExpansion.jar
           echo "fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322  jars/MagicExpansion.jar" | sha256sum -c
+          mkdir barrel-jars
+          gh api repos/wickidcow/SF_FluffyMachines/releases/assets/827144128 -H 'Accept: application/octet-stream' > barrel-jars/SF_FluffyMachines26.2.26.jar
+          echo 'e60628ecde23b4149b386e7ab0b9ee5a684e105cb5fc9e396455218393d988a8  barrel-jars/SF_FluffyMachines26.2.26.jar' | sha256sum -c -
       - name: Compile the probe with the tested canonical binaries
         run: |
           set -euo pipefail
@@ -46,13 +56,19 @@ jobs:
           javac --release 21 -proc:none -cp "jars/*:$(cat classpath.txt)" -d classes tests/runtime/QuantumProductionRestartProbe.java
           printf "name: QuantumProductionProbe\nversion: '1'\napi-version: '1.21.11'\nmain: audit.QuantumProductionRestartProbe\ndepend: [Slimefun, Networks, magicexpansion]\n" > classes/plugin.yml
           jar --create --file jars/QuantumProductionProbe.jar -C classes .
-          sha256sum jars/*.jar | tee inputs.txt
+          source=core/scripts/runtime/r135_fluffy_networks
+          mkdir barrel-classes
+          javac --release 21 -proc:none -cp "jars/*:barrel-jars/*:$(cat classpath.txt)" -d barrel-classes "$source/R135FluffyNetworksProbe.java"
+          cp "$source/plugin.yml" barrel-classes/
+          jar --create --file barrel-jars/R135FluffyNetworksProbe.jar -C barrel-classes .
+          sha256sum jars/*.jar barrel-jars/*.jar | tee inputs.txt
       - uses: actions/upload-artifact@v7
         with:
           name: temporary-quantum-fixture
           retention-days: 3
           path: |
             jars/*.jar
+            barrel-jars/*.jar
             inputs.txt
           if-no-files-found: error
 
@@ -78,7 +94,9 @@ jobs:
           ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
           path: core
           persist-credentials: false
-          sparse-checkout: scripts/runtime/energy_location_capacity
+          sparse-checkout: |
+            scripts/runtime/energy_location_capacity
+            scripts/runtime/r135_fluffy_networks
       - uses: actions/download-artifact@v8
         with:
           name: temporary-quantum-fixture
@@ -131,6 +149,37 @@ jobs:
             test -s "quantum-probe/$phase.pass" || { tail -150 "$phase.log"; exit 1; }
           done
           PYTHONPATH=../core/scripts/runtime/energy_location_capacity python3 ../tests/runtime/verify_quantum_production.py .
+      - name: Test actual Fluffy barrel ticker and Networks withdrawals in an independent disposable world
+        if: always() && hashFiles('native/server.jar') != ''
+        run: |
+          set -euo pipefail
+          sha256sum -c inputs.txt
+          mkdir -p barrel/plugins/bStats
+          cp -r native/{cache,server.jar,eula.txt,server.properties} barrel/
+          cp native/plugins/bStats/config.yml barrel/plugins/bStats/
+          cp jars/Slimefun.jar jars/Networks.jar barrel-jars/*.jar barrel/plugins/
+          PYTHONPATH=core/scripts/runtime/r135_fluffy_networks python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          import run_probe as probe
+          # This isolated three-plugin fixture is not a full-stack bundle. Keep
+          # every official historical version and use a distinct test-only key.
+          lane = 'v84-networks-95cd17f5-isolated'
+          assert lane not in probe.NETWORK_VERSIONS
+          probe.NETWORK_VERSIONS[lane] = ('SF_Networks1.0.71.jar','95cd17f501789accbb220de0167e5bdf90c6aeeb')
+          folder = Path('barrel').resolve()
+          data = {'bundle_revision':lane, 'expected_core_version':'4.1.84',
+                  'tested_addons':{'wickidcow/SF_FluffyMachines':{'jar':probe.FLUFFY_R159[0], 'commit':probe.FLUFFY_R159[1]},
+                                   'wickidcow/SF_NetworksExp':{'jar':probe.NETWORK_VERSIONS[lane][0], 'commit':probe.NETWORK_VERSIONS[lane][1]}}}
+          assert probe.sha256(folder/'server.jar') == '${{ matrix.sha256 }}'
+          try:
+              probe.run(folder, Path(os.environ['JAVA_HOME'])/'bin/java', data, 300)
+              log = (folder/'native-r135.console.log').read_text()
+              assert 'All RegionFile I/O tasks to complete' in log and data['stage']=='COMPLETE'
+              print("ISOLATED_BARREL_PASS", data['detail'], data['ticket_events'])
+          finally:
+              (folder/'result.json').write_text(json.dumps(data,indent=2))
+          PY
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -138,6 +187,9 @@ jobs:
           path: |
             inputs.txt
             native/*.log
+            barrel/*.log
+            barrel/result.json
+            barrel/plugins/R135FluffyNetworksProbe/result.txt
             native/native-items.json
             native/quantum-probe/*
           retention-days: 30
