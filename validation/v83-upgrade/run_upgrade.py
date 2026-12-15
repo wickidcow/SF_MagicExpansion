@@ -29,9 +29,12 @@ BLOCKS = "data-storage/Slimefun/block-storage.db"
 JAVA = Path(os.environ["JAVA_HOME"]) / "bin"
 SOURCE = "95cd17f501789accbb220de0167e5bdf90c6aeeb"
 BUILD = os.environ['PAPER_TARGET']
+BASELINE = os.environ.get('NETWORKS_BASELINE', 'standalone-v70')
+HISTORICAL = {'standalone-v70': 'v70.jar', 'shipped-r158': 'v68.jar'}[BASELINE]
 INPUTS = {
     'v83.jar': '1be90c31dd69f42c3508e81b5575d38c57cdc12a9aa03923cf4d6774d1dc5f73',
-    'v70.jar': 'c5cdedb21ca013bfde37e2b345255b725c95c7fde04a562e7942d5897ea9c436',
+    HISTORICAL: {'v68.jar': '04284122540edffd9dbc3f204e568cbef6584254a897ab8b70aaed997de040d6',
+                 'v70.jar': 'c5cdedb21ca013bfde37e2b345255b725c95c7fde04a562e7942d5897ea9c436'}[HISTORICAL],
     'v84.jar': 'abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403',
     'v71.jar': 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa',
     'paper-old.jar': owner.PAPER_PINS['26.3-273'],
@@ -43,6 +46,32 @@ require = owner.require
 sha = owner.sha
 run_server = owner.boot
 audit = {'inputs': INPUTS, 'processes': {}, 'ledger': {}, 'worlds': {}, 'probe': {}}
+
+
+def verify_shipped_bundle():
+    # Validate every jar before loading only the Networks jar that actually shipped.
+    sys.path.insert(0, str(TOP / 'core'))
+    from scripts.r158_official_addons import verify_records
+    archive = TOP / 'r158.zip'
+    path = TOP / 'core/compatibility/r158-official-addon-releases.json'
+    require(sha(archive) == 'b6a65dbd382c49fa054284a52b44fc1ab4440b129e6f114bca5db0fe410d56e3',
+            'Wrong public v83 archive')
+    require(sha(path) == 'ee14bd1c94532b156e9757abc9ef39461ad4c9171607439beb2692a6153ad574',
+            'Unexpected historical release lock')
+    lock = json.loads(path.read_bytes())
+    with zipfile.ZipFile(archive) as bundle:
+        names = bundle.namelist()
+        require(len(names) == len(set(names)) and bundle.testzip() is None, 'Corrupt or ambiguous v83 archive')
+        require({name for name in names if name.endswith('.jar')} == {r['jar'] for r in lock['releases']},
+                'Shipped addon set changed')
+        manifest = json.loads(bundle.read('SF_ADDON_MANIFEST.json'))
+        verify_records(manifest, lock, bundle.read, require_complete=True)
+        item = 'SF_Networks1.0.68.jar'
+        with (TOP / HISTORICAL).open('xb') as out:
+            out.write(bundle.read(item))
+    audit['shipped'] = dict(archive_sha256=sha(archive), release_asset=825095969,
+                            revision=manifest['bundle_revision'], jars=len(manifest['addons']), selected=item)
+    print('SHIPPED_RELEASE_VERIFIED', audit['shipped'], flush=True)
 
 
 def prepare_old(new):
@@ -71,8 +100,8 @@ def prepare_old(new):
         (OLD / MAP).write_bytes(jar.read('item-models.yml'))
     require(sha(OLD / MAP) == 'bb486ec1705b01649189323465af4e53989f31b8d6d708ab33c9a6adf10d8c4d', 'v83 model map')
     shutil.copyfile(TOP / 'v83.jar', plugins / 'Slimefun.jar')
-    shutil.copyfile(TOP / 'v70.jar', plugins / 'Networks.jar')
-    jars = [TOP / 'v83.jar', TOP / 'v70.jar', *sorted((OLD / 'libraries').rglob('*.jar'))]
+    shutil.copyfile(TOP / HISTORICAL, plugins / 'Networks.jar')
+    jars = [TOP / 'v83.jar', TOP / HISTORICAL, *sorted((OLD / 'libraries').rglob('*.jar'))]
     argfile = OLD / 'compile.args'
     argfile.write_text('-cp "' + os.pathsep.join(p.as_posix() for p in jars) + '"\n')
     classes = OLD / 'fixture-classes'
@@ -88,7 +117,7 @@ def prepare_old(new):
 
 
 def execute(root, java, stage):
-    generation = ('v83.jar', 'v70.jar', 'paper-old.jar') if root in (OLD, RESTORED) else ('v84.jar','v71.jar','paper-new.jar')
+    generation = ('v83.jar', HISTORICAL, 'paper-old.jar') if root in (OLD, RESTORED) else ('v84.jar','v71.jar','paper-new.jar')
     for key, local in zip(generation, ['plugins/Slimefun.jar', 'plugins/Networks.jar', 'server.jar']):
         require(sha(root / local) == INPUTS[key], 'Wrong input for ' + stage + ' ' + key)
     pid = run_server(root, java, stage)
@@ -188,6 +217,8 @@ def transfer(root, java, stage):
 
 def main():
     require(os.environ.get('GITHUB_ACTIONS') == 'true' and not sys.argv[1:], 'Disposable CI only')
+    if BASELINE == 'shipped-r158':
+        verify_shipped_bundle()
     for path, expected in INPUTS.items():
         require(sha(TOP / path) == expected, 'Unexpected input ' + path)
     require(not any(p.exists() for p in [OLD,CURRENT,COPY,RESTORED]), 'Fresh work directories required')

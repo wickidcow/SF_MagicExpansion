@@ -18,7 +18,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
-/** Disposable, single-phase JVM. Compile against the released v83 and Networks v1.0.70 jars. */
+/** Disposable, single-phase JVM. Compile against public v83 and its selected historical Networks jar. */
 final class OldQuantum {
     private static final long COUNT = 70_368_744_177_665L;
     private static final int OUTPUT = 17;

@@ -1,4 +1,4 @@
-name: Public v83 to v84 drawer and Tier 14 handoff
+name: Shipped v83 r158 to v84 drawer and Tier 14 handoff
 on:
   push:
     branches: ['validation/v84-networks-95cd17f5']
@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 22
     env:
       PAPER_TARGET: ${{ matrix.target }}
+      NETWORKS_BASELINE: shipped-r158
     steps:
       - name: Keep exact source bytes on Windows
         if: runner.os == 'Windows'
@@ -43,7 +44,9 @@ jobs:
           ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
           path: core
           persist-credentials: false
-          sparse-checkout: scripts/runtime/energy_location_capacity
+          sparse-checkout: |
+            scripts/runtime/energy_location_capacity
+            compatibility
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -58,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api repos/wickidcow/Slimefun-Legacy/releases/assets/825095974 -H 'Accept: application/octet-stream' > v83.jar
-          gh api repos/wickidcow/SF_NetworksExp/releases/assets/830192221 -H 'Accept: application/octet-stream' > v70.jar
+          gh api repos/wickidcow/Slimefun-Legacy/releases/assets/825095969 -H 'Accept: application/octet-stream' > r158.zip
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > v84.jar
           gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > v71.jar
           fetch_paper() {
@@ -75,7 +78,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: published-upgrade-${{ matrix.os }}-${{ matrix.target }}
+          name: shipped-r158-upgrade-${{ matrix.os }}-${{ matrix.target }}
           retention-days: 14
           if-no-files-found: warn
           path: |
