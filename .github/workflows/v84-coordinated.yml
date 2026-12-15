@@ -1,0 +1,293 @@
+name: v84 coordinated Networks validation
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths: ['.github/workflows/v84-coordinated.yml', 'scripts/v84_fixture.py']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: legacy-validation
+          persist-credentials: false
+      - name: Verify first-fault native world capture
+        run: python3 -m unittest discover -s scripts -p test_capture_native_probe_failure.py
+
+      - name: Verify fresh Mining Robot menu audit is wired
+        run: python3 scripts/verify_native_miner_menu_probe.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Build exact MagicExpansion source and audit plugin
+        run: |
+          set -euo pipefail
+          mkdir -p audit/classes/item-catalog audit/classes/machine-transaction audit/classes/generator-behavior audit/classes/power-relay audit/classes/stacked-vivarium audit/classes/novelty-container
+          git rev-parse HEAD > audit/source-commit.txt
+          bash scripts/install_slimefun_api.sh > audit/build.log 2>&1
+          mvn -B -ntp clean verify >> audit/build.log 2>&1 || { tail -n 120 audit/build.log; exit 1; }
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt >> audit/build.log 2>&1
+          CANDIDATE="$(find target -maxdepth 1 -type f -name 'SF_MagicExpansion*.jar' -print -quit)"
+          test -s "$CANDIDATE"
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/item-catalog tests/runtime/ItemCatalogProbe.java
+          printf "name: MagicExpansionItemCatalogProbe\nmain: audit.ItemCatalogProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/item-catalog/plugin.yml
+          jar --create --file audit/ItemCatalogProbe.jar -C audit/classes/item-catalog .
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/machine-transaction tests/runtime/FixtureChunkTickets.java tests/runtime/MachineTransactionProbe.java
+          printf "name: MagicExpansionMachineTransactionProbe\nmain: audit.MachineTransactionProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/machine-transaction/plugin.yml
+          jar --create --file audit/MachineTransactionProbe.jar -C audit/classes/machine-transaction .
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/generator-behavior tests/runtime/FixtureChunkTickets.java tests/runtime/GeneratorBehaviorProbe.java
+          printf "name: MagicExpansionGeneratorBehaviorProbe\nmain: audit.GeneratorBehaviorProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/generator-behavior/plugin.yml
+          jar --create --file audit/GeneratorBehaviorProbe.jar -C audit/classes/generator-behavior .
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/power-relay tests/runtime/FixtureChunkTickets.java tests/runtime/PowerRelayProbe.java
+          printf "name: MagicExpansionPowerRelayProbe\nmain: audit.PowerRelayProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/power-relay/plugin.yml
+          jar --create --file audit/PowerRelayProbe.jar -C audit/classes/power-relay .
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/stacked-vivarium tests/runtime/FixtureChunkTickets.java tests/runtime/StackedVivariumProbe.java
+          printf "name: MagicExpansionStackedVivariumProbe\nmain: audit.StackedVivariumProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/stacked-vivarium/plugin.yml
+          jar --create --file audit/StackedVivariumProbe.jar -C audit/classes/stacked-vivarium .
+          javac --release 21 -cp "$CANDIDATE:$(cat classpath.txt)" -d audit/classes/novelty-container tests/runtime/FixtureChunkTickets.java tests/runtime/NoveltyContainerProbe.java
+          printf "name: MagicExpansionNoveltyContainerProbe\nmain: audit.NoveltyContainerProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/novelty-container/plugin.yml
+          jar --create --file audit/NoveltyContainerProbe.jar -C audit/classes/novelty-container .
+
+      - name: Verify published binaries and compare three independent Networks builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:src)" = "6867d02ae8a37a3995024759c2e4ed8427796c65"
+          python3 scripts/v84_fixture.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: disposable-fixtures
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            audit/*.jar
+            audit/*.zip
+            audit/current/*.json
+            audit/source-commit.txt
+
+  runtime:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {software: paper, minecraft: '1.21.11', java: '21', lane: 'minimum', mode: candidate, bulk: 'true'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'primary', mode: candidate, bulk: 'true'}
+          - {software: paper, minecraft: '26.4', java: '25', lane: 'experimental', mode: candidate, bulk: 'true'}
+          - {software: paper, minecraft: '26.3', java: '25', lane: 'public-magic', mode: public, bulk: 'false'}
+          - {software: paper, minecraft: '26.4', java: '25', lane: 'public-magic-experimental', mode: public, bulk: 'false'}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: legacy-validation
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: disposable-fixtures
+          path: audit
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Boot exact 45-addon candidate twice
+        env:
+          SERVER_SOFTWARE: ${{ matrix.software }}
+          SERVER_MINECRAFT_VERSION: ${{ matrix.minecraft }}
+          SLIMEFUN_SMOKE_VERSION: '4.1.84'
+          SFL_EXPERIMENTAL_26_4: 'true'
+          SERVER_DOWNLOAD_USER_AGENT: MagicExpansion-Item-Catalog/1.0
+        run: |
+          set -euo pipefail
+          bash legacy-validation/scripts/full_stack_runtime_smoke.sh \
+            "audit/Slimefun-Legacy${SLIMEFUN_SMOKE_VERSION}.jar" \
+            "audit/${{ matrix.mode }}.zip" \
+            audit/full-stack > audit/runtime-smoke.log 2>&1 || { tail -n 160 audit/runtime-smoke.log; exit 1; }
+          grep -Fq 'runtime smoke: PASS' audit/full-stack/smoke-result.txt
+          test "$(wc -l < audit/full-stack/expected-addons.txt)" = 45
+          test ! -s audit/full-stack/dependency-gated-addons.txt
+
+      - name: Audit every registered MagicExpansion item
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          cp audit/ItemCatalogProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > item-catalog.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . item-catalog "$status"
+          test -s item-catalog-result.txt
+          cat item-catalog-result.txt
+          grep -Fxq ITEM_CATALOG_PASS <(head -n 1 item-catalog-result.txt)
+          ! grep -Eq 'ITEM_CATALOG_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' item-catalog.console.log
+
+      - name: Exercise electric recipe and resource machines
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          rm -f audit/full-stack/plugins/ItemCatalogProbe.jar
+          cp audit/MachineTransactionProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > machine-transaction.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . machine-transaction "$status"
+          test -s machine-transaction-result.txt
+          cat machine-transaction-result.txt
+          grep -Fxq MACHINE_TRANSACTION_PASS <(head -n 1 machine-transaction-result.txt)
+          ! grep -Eq 'MACHINE_TRANSACTION_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' machine-transaction.console.log
+
+      - name: Exercise special power generators
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          rm -f audit/full-stack/plugins/MachineTransactionProbe.jar
+          cp audit/GeneratorBehaviorProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > generator-behavior.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . generator-behavior "$status"
+          test -s generator-behavior-result.txt
+          cat generator-behavior-result.txt
+          grep -Fxq GENERATOR_BEHAVIOR_PASS <(head -n 1 generator-behavior-result.txt)
+          ! grep -Eq 'GENERATOR_BEHAVIOR_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' generator-behavior.console.log
+
+      - name: Exercise Power Card input/output relays
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          rm -f audit/full-stack/plugins/GeneratorBehaviorProbe.jar
+          cp audit/PowerRelayProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > power-relay.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . power-relay "$status"
+          test -s power-relay-result.txt
+          cat power-relay-result.txt
+          grep -Fxq POWER_RELAY_PASS <(head -n 1 power-relay-result.txt)
+          ! grep -Eq 'POWER_RELAY_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' power-relay.console.log
+
+      - name: Exercise stacked vivarium long-batch conservation
+        if: matrix.mode == 'candidate'
+        env:
+          MAGIC_AUDIT_NETWORKS_BULK: ${{ matrix.bulk == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          rm -f audit/full-stack/plugins/PowerRelayProbe.jar
+          cp audit/StackedVivariumProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > stacked-vivarium.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . stacked-vivarium "$status"
+          test -s stacked-vivarium-result.txt
+          cat stacked-vivarium-result.txt
+          grep -Fxq STACKED_VIVARIUM_PASS <(head -n 1 stacked-vivarium-result.txt)
+          if [[ "$MAGIC_AUDIT_NETWORKS_BULK" == true ]]; then
+            grep -Fq LIVE_STACKED_NETWORKS_BULK_PASS stacked-vivarium.console.log
+          fi
+          ! grep -Eq 'STACKED_VIVARIUM_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' stacked-vivarium.console.log
+
+      - name: Exercise Page Chest and One Block conservation
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          rm -f audit/full-stack/plugins/StackedVivariumProbe.jar
+          cp audit/NoveltyContainerProbe.jar audit/full-stack/plugins/
+          cd audit/full-stack
+          status=0
+          timeout --kill-after=20s 420s java -Xms768M -Xmx3G -jar server.jar --nogui > novelty-container.console.log 2>&1 || status=$?
+          python3 ../../scripts/capture_native_probe_failure.py . novelty-container "$status"
+          test -s novelty-container-result.txt
+          cat novelty-container-result.txt
+          grep -Fxq NOVELTY_CONTAINER_PASS <(head -n 1 novelty-container-result.txt)
+          ! grep -Eq 'NOVELTY_CONTAINER_FATAL|NoSuchMethodError|NoClassDefFoundError|Error occurred while enabling|Could not load plugin' novelty-container.console.log
+
+      - name: Reject native server thread and shutdown faults across all six probes
+        if: matrix.mode == 'candidate'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee audit/full-stack/shutdown-audit.txt
+          import re
+          from pathlib import Path
+
+          root = Path('audit/full-stack')
+          phases = ('item-catalog', 'machine-transaction', 'generator-behavior',
+                    'power-relay', 'stacked-vivarium', 'novelty-container')
+          faults = re.compile(r'Thread failed main thread check|Accessing poi chunk off-main|Error executing task on Server|Server thread dump|Watchdog Thread|A single server tick took')
+          failed = False
+          for phase in phases:
+              path = root / (phase + '.console.log')
+              if not path.is_file() or path.stat().st_size == 0:
+                  print(f'FAIL: missing or empty {path}')
+                  failed = True
+                  continue
+              matches = [(n, line) for n, line in enumerate(
+                  path.read_text(encoding='utf-8', errors='strict').splitlines(), 1)
+                  if faults.search(line)]
+              if matches:
+                  failed = True
+                  for n, line in matches:
+                      print(f'FAIL: {path}:{n}: {line}')
+              else:
+                  print(f'PASS: {path}: no server thread/shutdown fault markers')
+          if failed:
+              raise SystemExit(1)
+          print('NATIVE_SHUTDOWN_AUDIT_PASS')
+          PY
+
+      - name: Preserve item catalog evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: magicexpansion-item-catalog-${{ matrix.lane }}
+          path: |
+            audit/build.log
+            audit/networks-artifact.json
+            audit/current/*.json
+            audit/current/preparation.txt
+            audit/source-commit.txt
+            audit/runtime-smoke.log
+            audit/full-stack/runtime-build.txt
+            audit/full-stack/item-catalog-result.txt
+            audit/full-stack/item-catalog.tsv
+            audit/full-stack/item-catalog.console.log
+            audit/full-stack/machine-transaction-result.txt
+            audit/full-stack/machine-transaction.console.log
+            audit/full-stack/generator-behavior-result.txt
+            audit/full-stack/generator-behavior.console.log
+            audit/full-stack/power-relay-result.txt
+            audit/full-stack/power-relay.console.log
+            audit/full-stack/stacked-vivarium-result.txt
+            audit/full-stack/stacked-vivarium.console.log
+            audit/full-stack/novelty-container-result.txt
+            audit/full-stack/novelty-container.console.log
+            audit/full-stack/smoke-result.txt
+            audit/full-stack/shutdown-audit.txt
+            audit/full-stack/native-failure/receipt.json
+            audit/full-stack/native-failure/failed-world.tar.gz
+            target/surefire-reports/TEST-*.xml
+          if-no-files-found: warn
