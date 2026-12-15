@@ -1,0 +1,135 @@
+name: Native Quantum production recovery
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths:
+      - '.github/workflows/quantum-production.yml'
+      - 'tests/runtime/*uantum*'
+      - 'src/**'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Resolve the exact v84 and Networks 1.0.71 binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir jars
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > jars/Slimefun.jar
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16827988958/zip > jars/Networks.jar
+          echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  jars/Slimefun.jar" | sha256sum -c
+          echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  jars/Networks.jar" | sha256sum -c
+      - name: Verify stable baseline and build probe against actual v84
+        run: |
+          set -euo pipefail
+          bash scripts/install_slimefun_api.sh
+          mvn -B -ntp clean verify
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt
+          cp target/SF_MagicExpansion1.1.23.jar jars/MagicExpansion.jar
+          mkdir classes
+          javac --release 21 -proc:none -cp "jars/*:$(cat classpath.txt)" -d classes tests/runtime/QuantumProductionRestartProbe.java
+          printf "name: QuantumProductionProbe\nversion: '1'\napi-version: '1.21.11'\nmain: audit.QuantumProductionRestartProbe\ndepend: [Slimefun, Networks, magicexpansion]\n" > classes/plugin.yml
+          jar --create --file jars/QuantumProductionProbe.jar -C classes .
+          sha256sum jars/*.jar | tee inputs.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: temporary-quantum-fixture
+          retention-days: 3
+          path: |
+            jars/*.jar
+            inputs.txt
+          if-no-files-found: error
+
+  restart:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 26.3-273
+            sha256: 2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364
+          - build: 26.4-64
+            sha256: 0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: temporary-quantum-fixture
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Test registered tickers, cache interruptions and cold restart
+        env:
+          BUILD: ${{ matrix.build }}
+          PAPER_SHA: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          sha256sum -c inputs.txt
+          mkdir -p native/plugins/bStats native/cache native/quantum-probe
+          cp jars/*.jar native/plugins/
+          cd native
+          curl -fsSL --retry 3 --max-time 180 "https://fill-data.papermc.io/v1/objects/$PAPER_SHA/paper-$BUILD.jar" -o server.jar
+          printf '%s  server.jar\n' "$PAPER_SHA" | sha256sum -c
+          python3 - <<'PY'
+          import hashlib, subprocess, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('server.jar') as jar:
+              digest, url, name = jar.read('META-INF/download-context').decode().strip().split('\t')
+          if not url.startswith('https://piston-data.mojang.com/') or Path(name).name != name:
+              raise ValueError('Unexpected download context')
+          cache = Path('cache') / name
+          subprocess.run(['curl', '-fsSL', '--retry', '3', '--max-time', '180', url, '-o', str(cache)], check=True)
+          if hashlib.sha256(cache.read_bytes()).hexdigest() != digest:
+              raise ValueError('Mojang input changed')
+          PY
+          echo eula=true > eula.txt
+          echo 'enabled: false' > plugins/bStats/config.yml
+          cat > server.properties <<'SERVER'
+          online-mode=false
+          server-ip=127.0.0.1
+          server-port=0
+          level-name=quantum-disposable
+          level-type=minecraft:flat
+          generate-structures=false
+          generator-settings={"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":2},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:plains"}
+          view-distance=2
+          simulation-distance=2
+          spawn-protection=0
+          pause-when-empty-seconds=-1
+          SERVER
+          for phase in seed verify; do
+            echo "$phase" > quantum-probe/phase
+            timeout -k 20s 270s java -Dterminal.jline=false -Xms512M -Xmx3G -jar server.jar --nogui > "$phase.log" 2>&1 || { tail -120 "$phase.log"; exit 1; }
+            test -s "quantum-probe/$phase.pass" || { tail -150 "$phase.log"; exit 1; }
+          done
+          python3 ../tests/runtime/verify_quantum_production.py .
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: quantum-restart-${{ matrix.build }}
+          path: |
+            inputs.txt
+            native/*.log
+            native/quantum-probe/*
+          retention-days: 30
+          if-no-files-found: warn

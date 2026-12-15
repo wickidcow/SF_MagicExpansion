@@ -17,6 +17,44 @@ final class QuantumDepositReceipt {
         void verifySync() throws ReflectiveOperationException;
     }
 
+    /**
+     * Available only while the original cache monitor is held. There is deliberately
+     * no insert, balance setter or rollback operation on this interface.
+     */
+    interface InterruptedWrite {
+        long currentAmount() throws ReflectiveOperationException;
+        String storedAmount();
+        void syncExisting() throws ReflectiveOperationException;
+    }
+
+    /**
+     * A lost return from Networks can be settled only for the one physically provable
+     * transition. No conclusion can be drawn from an unchanged, voided or unexpected
+     * balance. This is never called with a new cache or after a restart.
+     */
+    static long reconcile(long offered, long initial, long limit, boolean voidExcess, boolean exact,
+                          String baseline, InterruptedWrite owner) throws ReflectiveOperationException {
+        if (offered <= 0 || initial < 0 || limit <= initial || !Long.toString(initial).equals(baseline)
+                || ((exact || voidExcess) && offered > limit - initial)) {
+            throw new IllegalStateException("No unambiguous Quantum admission");
+        }
+        long stored = Math.min(offered, limit - initial);
+        long expected = initial + stored;
+        String after = Long.toString(expected);
+        long observed = owner.currentAmount();
+        String recorded = owner.storedAmount();
+        if (observed != expected || !(baseline.equals(recorded) || after.equals(recorded))) {
+            throw new IllegalStateException("Unconfirmed Quantum balance " + observed + " with record " + recorded);
+        }
+        // setData can fail between its cache update and submitting the storage write.
+        // Re-submit the same absolute state once, even if the in-memory key matches.
+        owner.syncExisting();
+        if (owner.currentAmount() != expected || !after.equals(owner.storedAmount())) {
+            throw new IllegalStateException("Quantum recovery readback failed");
+        }
+        return offered - stored;
+    }
+
     static final class Uncertain extends IllegalStateException {
         Uncertain(long offered, long initial, long lastConfirmed, long confirmedAccepted, Throwable cause) {
             super("offered=" + offered + ", initial=" + initial + ", lastConfirmed=" + lastConfirmed
@@ -62,6 +100,9 @@ final class QuantumDepositReceipt {
         if (initial < 0L || limit < initial || (exact && !voidExcess && offered > limit - initial)) {
             return offered;
         }
+        // Bound synchronous work on older int-only integrations. Modern Networks
+        // handles the entire long range in one call. Never begin an oversized split.
+        if (offered > 64L * Integer.MAX_VALUE) return offered;
         long remaining = offered;
         long confirmed = initial;
         try {

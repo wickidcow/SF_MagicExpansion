@@ -1,0 +1,302 @@
+package audit;
+
+import static io.Yomicer.magicExpansion.utils.itemUtils.newItem.idDecorator;
+
+import com.xzavier0722.mc.plugin.slimefun4.storage.controller.SlimefunBlockData;
+import com.xzavier0722.mc.plugin.slimefun4.storage.util.StorageCacheUtils;
+import io.Yomicer.magicExpansion.MagicExpansion;
+import io.Yomicer.magicExpansion.items.generators.FishOutputMachine;
+import io.Yomicer.magicExpansion.items.generators.FishOutputMachineStack;
+import io.Yomicer.magicExpansion.items.misc.fish.FishKeys;
+import io.Yomicer.magicExpansion.utils.NetworkStorage;
+import io.github.sefiraat.networks.network.stackcaches.QuantumCache;
+import io.github.sefiraat.networks.slimefun.NetworkSlimefunItems;
+import io.github.sefiraat.networks.slimefun.network.NetworkQuantumStorage;
+import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
+import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetComponent;
+import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
+import io.github.thebusybiscuit.slimefun4.implementation.SlimefunItems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.logging.Level;
+import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitRunnable;
+
+/** Disposable two-JVM test plugin, never packaged with MagicExpansion. */
+public final class QuantumProductionRestartProbe extends JavaPlugin {
+    private static final long ENERGY = 100_000;
+    private static final String HOLD = "magic_quantum_output_hold_v1";
+    private static final Path ROOT = Path.of("quantum-probe");
+    private String phase;
+    private NetworkQuantumStorage storage;
+    private SlimefunItem ordinary;
+    private SlimefunItem stacked;
+    private Location origin;
+
+    private enum Case {
+        CONTROL(10, 30, false, false),
+        AFTER_ADD(10, 30, false, false),
+        AFTER_SYNC(10, 30, false, false),
+        SPLIT(54, 64, false, true),
+        BEFORE_ADD(10, 10, true, true),
+        RETIRED(10, 10, true, false),
+        VOID(64, 64, false, false),
+        NO_SPACE(60, 60, false, false);
+
+        final long initial, expected;
+        final boolean held, normal;
+        Case(long initial, long expected, boolean held, boolean normal) {
+            this.initial = initial;
+            this.expected = expected;
+            this.held = held;
+            this.normal = normal;
+        }
+    }
+
+    /** Only the selected cache call fails. Insertion, matching, block sync and the machine ticker are real. */
+    public static final class InterruptedCache extends QuantumCache {
+        private final Case scenario;
+        private final Location destination;
+        int calls;
+
+        private InterruptedCache(Case scenario, Location destination, ItemStack item) {
+            super(item, scenario.initial, 64L, false, false);
+            this.scenario = scenario;
+            this.destination = destination;
+        }
+
+        @Override
+        public synchronized long increaseMatchingAmountLong(ItemStack item, long quantity, boolean exact) {
+            check(++calls == 1 && quantity == 20 && exact != scenario.normal, "Repeated or malformed offer");
+            if (scenario == Case.RETIRED) {
+                QuantumCache replacement = new QuantumCache(getItemStack().clone(), 10L, 64L, false, false);
+                check(NetworkQuantumStorage.getCaches().replace(destination, this, replacement), "Retire failed");
+                super.increaseMatchingAmountLong(item, quantity, exact);
+            } else if (scenario != Case.BEFORE_ADD) {
+                long remainder = super.increaseMatchingAmountLong(item, quantity, exact);
+                check(remainder == (scenario == Case.SPLIT ? 10 : 0), "Unexpected native remainder");
+                if (scenario == Case.AFTER_SYNC) NetworkQuantumStorage.syncBlock(destination, this);
+            }
+            throw new IllegalStateException("Injected Quantum interruption " + scenario);
+        }
+    }
+
+    @Override public void onEnable() {
+        try {
+            phase = Files.readString(ROOT.resolve("phase")).trim();
+            check(phase.equals("seed") || phase.equals("verify"), "Unknown phase");
+            origin = new Location(Bukkit.getWorlds().getFirst(), 17120, 96, 17120);
+            for (Case scenario : Case.values()) {
+                Slimefun.getTickerTask().pauseMachineTicker(at(scenario, false));
+                Slimefun.getTickerTask().pauseMachineTicker(at(scenario, true));
+            }
+            Bukkit.getScheduler().runTaskLater(this, this::start, 60L);
+        } catch (Throwable error) {
+            fail(error);
+        }
+    }
+
+    private Location at(Case scenario, boolean target) {
+        return origin.clone().add(scenario.ordinal() * 2 + (target ? 1 : 0), 0, 0);
+    }
+
+    private void start() {
+        try {
+            storage = NetworkSlimefunItems.NETWORK_QUANTUM_STORAGE_0;
+            ordinary = SlimefunItem.getById(idDecorator("FISH_VIVARIUM"));
+            stacked = SlimefunItem.getById(idDecorator("FISH_VIVARIUM_STACK"));
+            check(ordinary instanceof FishOutputMachine && stacked instanceof FishOutputMachineStack
+                    && storage.getMaxAmount() == 64L, "Unexpected registrations");
+            check(ordinary.getBlockTicker().isSynchronized() && stacked.getBlockTicker().isSynchronized(),
+                    "Machine ticker is not owner-scheduled");
+            var chunk = origin.getChunk();
+            check(chunk.addPluginChunkTicket(this), "No chunk ticket");
+            var controller = Slimefun.getDatabaseManager().getBlockDataController();
+            if (phase.equals("seed")) {
+                controller.getChunkData(chunk);
+                var saves = new ArrayList<CompletableFuture<?>>();
+                for (Case scenario : Case.values()) seed(scenario, saves);
+                CompletableFuture.allOf(saves.toArray(CompletableFuture[]::new)).whenComplete((ok, error) ->
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            try {
+                                if (error != null) throw new IllegalStateException("Inventory save failed", error);
+                                origin.getWorld().save();
+                                pass();
+                            } catch (Throwable failure) { fail(failure); }
+                        }));
+            } else {
+                controller.getChunkDataAsync(chunk).whenComplete((data, error) ->
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            if (error != null) fail(error);
+                            else awaitLoad();
+                        }));
+            }
+        } catch (Throwable error) {
+            fail(error);
+        }
+    }
+
+    private void awaitLoad() {
+        new BukkitRunnable() {
+            int attempts;
+            @Override public void run() {
+                try {
+                    check(++attempts < 160, "Stored machine did not load");
+                    for (Case scenario : Case.values()) {
+                        if (StorageCacheUtils.getMenu(at(scenario, false)) == null
+                                || StorageCacheUtils.getMenu(at(scenario, true)) == null) return;
+                    }
+                    cancel();
+                    for (Case scenario : Case.values()) {
+                        var target = at(scenario, true);
+                        var data = StorageCacheUtils.getBlock(target);
+                        check(storage.getId().equals(data.getSfId()), "Lost storage ID");
+                        check(Long.toString(scenario.expected).equals(data.getData("stored_amount")), "Lost amount");
+                        // Rehydrate the real production cache from the saved inventory and metadata.
+                        if (!NetworkQuantumStorage.getCaches().containsKey(target)) {
+                            storage.getBlockTicker().tick(target.getBlock(), storage, data);
+                        }
+                        check(NetworkQuantumStorage.getCaches().get(target).getClass() == QuantumCache.class,
+                                "Test cache survived restart");
+                        inspect(scenario);
+                    }
+                    pass();
+                } catch (Throwable error) {
+                    cancel();
+                    fail(error);
+                }
+            }
+        }.runTaskTimer(this, 1L, 5L);
+    }
+
+    private SlimefunBlockData create(Location location, SlimefunItem item) {
+        var controller = Slimefun.getDatabaseManager().getBlockDataController();
+        check(StorageCacheUtils.getBlock(location) == null, "Fixture occupied");
+        location.getBlock().setType(item.getItem().getType(), false);
+        var data = controller.createBlock(location, item.getId());
+        check(data.isDataLoaded() && data.getBlockMenu() != null, "No loaded menu");
+        return data;
+    }
+
+    private void seed(Case scenario, ArrayList<CompletableFuture<?>> saves) throws Exception {
+        Location source = at(scenario, false);
+        Location target = at(scenario, true);
+        SlimefunItem machine = scenario.normal ? ordinary : stacked;
+        var from = create(source, machine);
+        var to = create(target, storage);
+        var menu = from.getBlockMenu();
+        ItemStack template = ItemStack.deserialize(SlimefunItems.COPPER_DUST.serialize());
+        template.setAmount(1);
+        QuantumCache cache = switch (scenario) {
+            case CONTROL, VOID, NO_SPACE -> new QuantumCache(template, scenario.initial, 64L, scenario == Case.VOID, false);
+            default -> new InterruptedCache(scenario, target, template);
+        };
+        NetworkQuantumStorage.getCaches().put(target, cache);
+        NetworkQuantumStorage.updateDisplayItem(to.getBlockMenu(), cache);
+        NetworkQuantumStorage.syncBlock(target, cache);
+        if (!scenario.normal) {
+            ItemStack child = ordinary.getItem().clone();
+            child.setAmount(1);
+            menu.replaceExistingItem(0, child);
+        }
+        ItemStack fish = new ItemStack(Material.COD);
+        var fishMeta = fish.getItemMeta();
+        var fields = fishMeta.getPersistentDataContainer();
+        fields.set(FishKeys.FISH_TYPE, PersistentDataType.STRING, "CopperDustFish");
+        fields.set(FishKeys.FISH_WEIGHT, PersistentDataType.DOUBLE, 20.0D);
+        fields.set(FishKeys.FISH_WEIGHT_RARITY, PersistentDataType.STRING, "COMMON_FISH");
+        fields.set(new NamespacedKey("historical", "payload"), PersistentDataType.BYTE_ARRAY, new byte[]{-1, 3, 44});
+        check(fish.setItemMeta(fishMeta), "Fish metadata");
+        menu.replaceExistingItem(49, fish);
+        ItemStack touch = SlimefunItem.getById(idDecorator("VOID_TOUCH")).getItem().clone();
+        var meta = touch.getItemMeta();
+        var keys = meta.getPersistentDataContainer();
+        var plugin = MagicExpansion.getInstance();
+        keys.set(new NamespacedKey(plugin, "touch_world"), PersistentDataType.STRING, target.getWorld().getName());
+        keys.set(new NamespacedKey(plugin, "touch_x"), PersistentDataType.INTEGER, target.getBlockX());
+        keys.set(new NamespacedKey(plugin, "touch_y"), PersistentDataType.INTEGER, target.getBlockY());
+        keys.set(new NamespacedKey(plugin, "touch_z"), PersistentDataType.INTEGER, target.getBlockZ());
+        check(touch.setItemMeta(meta), "Binding metadata");
+        menu.replaceExistingItem(50, touch);
+        ((EnergyNetComponent) machine).setCharge(source, ENERGY, from);
+        Files.write(ROOT.resolve(scenario + ".fish"), menu.getItemInSlot(49).serializeAsBytes());
+        Files.write(ROOT.resolve(scenario + ".binding"), menu.getItemInSlot(50).serializeAsBytes());
+        Files.write(ROOT.resolve(scenario + ".template"), template.serializeAsBytes());
+        machine.getBlockTicker().tick(source.getBlock(), machine, from);
+        if (cache instanceof InterruptedCache fault) check(fault.calls == 1, "Expected exactly one fault");
+        inspect(scenario);
+        menu.markDirty();
+        to.getBlockMenu().markDirty();
+        var controller = Slimefun.getDatabaseManager().getBlockDataController();
+        saves.add(controller.saveBlockInventoryAsync(from));
+        saves.add(controller.saveBlockInventoryAsync(to));
+    }
+
+    private void inspect(Case scenario) throws Exception {
+        var source = at(scenario, false);
+        var target = at(scenario, true);
+        var from = StorageCacheUtils.getBlock(source);
+        var to = StorageCacheUtils.getBlock(target);
+        var machine = scenario.normal ? ordinary : stacked;
+        check(from.getSfId().equals(machine.getId()), "Source changed");
+        var menu = from.getBlockMenu();
+        check(NetworkStorage.isQuantumOutputHeld(source) == scenario.held, scenario + " hold mismatch");
+        if (scenario.held) {
+            String marker = from.getData(HOLD);
+            check(marker != null && marker.contains("offered=20"), scenario + " lost incident");
+            for (int i = 0; i < 3; i++) machine.getBlockTicker().tick(source.getBlock(), machine, from);
+            check(marker.equals(from.getData(HOLD)), "Hold changed");
+        }
+        QuantumCache cache = NetworkQuantumStorage.getCaches().get(target);
+        long charge = ((EnergyNetComponent) machine).getChargeLong(source, from);
+        long cost = scenario.normal ? FishOutputMachine.ENERGY_CONSUMPTION : FishOutputMachineStack.ENERGY_CONSUMPTION;
+        check(charge == ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost), scenario + " energy " + charge);
+        check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == (scenario == Case.VOID)
+                && Long.toString(scenario.expected).equals(to.getData("stored_amount")), scenario + " balance");
+        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".fish")), menu.getItemInSlot(49).serializeAsBytes()),
+                scenario + " changed fish metadata");
+        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".binding")), menu.getItemInSlot(50).serializeAsBytes()),
+                scenario + " changed binding");
+        check(Arrays.equals(Files.readAllBytes(ROOT.resolve(scenario + ".template")), cache.getItemStack().serializeAsBytes()),
+                scenario + " changed storage template");
+        int local = countLocal(menu, cache.getItemStack());
+        check(local == (scenario == Case.SPLIT ? 10 : 0), scenario + " local output " + local);
+        getLogger().info("QUANTUM_LEDGER " + phase + " " + scenario + " stored=" + scenario.expected
+                + " local=" + local + " energy=" + charge + " held=" + scenario.held);
+    }
+
+    private static int countLocal(BlockMenu menu, ItemStack item) {
+        int count = 0;
+        for (int i = 0; i < 54; i++) {
+            ItemStack other = menu.getItemInSlot(i);
+            if (other != null && other.isSimilar(item)) count += other.getAmount();
+        }
+        return count;
+    }
+
+    private void pass() throws Exception {
+        Files.writeString(ROOT.resolve(phase + ".pass"), "PASS " + phase + " " + ProcessHandle.current().pid(),
+                StandardOpenOption.CREATE_NEW);
+        Bukkit.shutdown();
+    }
+
+    private void fail(Throwable t) {
+        getLogger().log(Level.SEVERE, "QUANTUM_PRODUCTION_FAILED " + phase, t);
+        Bukkit.shutdown();
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}
