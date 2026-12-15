@@ -1,0 +1,70 @@
+name: Candidate Networks and IE2 physical storage restart
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths: ['.github/workflows/ie2-candidate.yml', 'validation/ie2-candidate/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  physical:
+    name: Storage and Doctor on ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [purpur-1.21.11-2568, purpur-26.3-2652, paper-26.4-64-alpha, purpur-26.4-2664-experimental]
+    env:
+      PAIR_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: validation/ie2-candidate
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: core
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/runtime/paired_addon_storage
+            scripts/runtime/entity_retirement
+            compatibility
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/SF_NetworksExp
+          ref: 95cd17f501789accbb220de0167e5bdf90c6aeeb
+          path: networks
+          persist-credentials: false
+          sparse-checkout: tests/runtime
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Fetch exact candidate jars and published IE2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir inputs
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > inputs/core.jar
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > inputs/networks.jar
+          gh api repos/wickidcow/SF_InfinityExpansion2/releases/assets/829266096 -H 'Accept: application/octet-stream' > inputs/ie2.jar
+      - name: Check inputs, run two isolated JVMs and audit both stopped databases
+        run: python -u validation/ie2-candidate/candidate_pair.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: candidate-ie2-${{ matrix.platform }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/ie2-candidate/*.json
+            ${{ runner.temp }}/ie2-candidate/*.log
+            ${{ runner.temp }}/ie2-candidate/*-result.txt
+            ${{ runner.temp }}/ie2-candidate/phase-database-snapshots/*/snapshot.json
