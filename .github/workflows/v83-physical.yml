@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/runtime/historical_networks_handoff
+            scripts/runtime/energy_location_capacity
             compatibility
       - uses: actions/setup-java@v5
         with:

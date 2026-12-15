@@ -42,7 +42,7 @@ public final class PhysicalHistory extends JavaPlugin {
 
     @Override public void onEnable() {
         if (!"disposable".equals(System.getProperty("v84.history"))
-                || !List.of("seed", "settle", "baseline", "ordinary", "sync", "replay").contains(stage)) {
+                || !List.of("seed", "control", "settle", "baseline", "ordinary", "sync", "replay").contains(stage)) {
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
@@ -104,6 +104,9 @@ public final class PhysicalHistory extends JavaPlugin {
         }
         Files.write(HOME.resolve(stage + "-catalog.tsv"), catalog, StandardOpenOption.CREATE_NEW);
         verifyConfiguration();
+        require(Slimefun.getCfg().getBoolean("stability.item-doctor.enabled")
+                && Slimefun.getCfg().getBoolean("stability.item-doctor.repair-chunks-on-load") != stage.equals("control"),
+            "Unexpected automatic presentation settings");
         if (seed) {
             keys.addAll(registry.keySet());
             keys.add(GEO);
@@ -120,7 +123,7 @@ public final class PhysicalHistory extends JavaPlugin {
         if (stage.equals("sync") || stage.equals("replay")) models = new ModelAudit();
         uranium = NativeProducer.uranium();
         require("SMALL_URANIUM".equals(id(uranium)), "Unrecognized native quarry output");
-        results.add("key\towner\tmaterial\tamount\tstorage\tfresh\tmodel_before\tmodel_after\tsync\tmerge");
+        results.add("key\towner\tmaterial\tamount\tstorage\tfresh\tmodel_before\tmodel_after\tsync\tmerge\tpresentation\tvariant");
     }
 
     private void verifyConfiguration() throws Exception {
@@ -183,6 +186,20 @@ public final class PhysicalHistory extends JavaPlugin {
         return "DIFFERENT";
     }
 
+    // Predict the automatic v83 action independently, on a copy, without modifying a chest.
+    private static String predict(ItemStack live, ItemStack seedItem) {
+        ItemStack prediction = ItemStack.deserializeBytes(seedItem.serializeAsBytes());
+        var service = Slimefun.getItemDoctorService();
+        var observed = service.inspectItem(prediction, true);
+        if (observed.getFailures() != 0 || observed.getRepairedStacks() != 1) return "UNEXPLAINED";
+        String result = compare(live, prediction);
+        byte[] once = prediction.serializeAsBytes();
+        var twice = service.inspectItem(prediction, true);
+        if (twice.getFailures() != 0 || twice.getRepairedStacks() != 0
+                || !Arrays.equals(once, prediction.serializeAsBytes())) return "NON_IDEMPOTENT";
+        return result;
+    }
+
     private static String merge(ItemStack source, ItemStack fresh) {
         Inventory test = Bukkit.createInventory(null, 9);
         ItemStack old = ItemStack.deserializeBytes(source.serializeAsBytes());
@@ -215,11 +232,17 @@ public final class PhysicalHistory extends JavaPlugin {
         if (seed) Files.write(source, saved, StandardOpenOption.CREATE_NEW);
         if (stage.equals("settle")) Files.write(HOME.resolve("settled/" + slot + ".bin"), saved,
             StandardOpenOption.CREATE_NEW);
-        if (!seed && !stage.equals("settle")) source = HOME.resolve("settled/" + slot + ".bin");
+        if (!seed && !stage.equals("settle") && !stage.equals("control")) {
+            source = HOME.resolve("settled/" + slot + ".bin");
+        }
         ItemStack expected = ItemStack.deserializeBytes(Files.readAllBytes(source));
         require(expected.getType() == live.getType() && expected.getAmount() == live.getAmount()
                 && java.util.Objects.equals(id(expected), id(live)), "Identity, material or quantity changed");
         String storage = compare(live, expected);
+        String presentation = stage.equals("settle") && storage.equals("DIFFERENT") ? predict(live, expected) : "-";
+        String variant = key.equals("IE_MOB_DATA_CARD")
+            ? (live.getItemMeta().getPersistentDataContainer().has(new NamespacedKey("infinityexpansion2", "mob_data_id"))
+                ? "PRESENT" : "MISSING") : "-";
         String similarity = "UNREGISTERED", sync = "-", merged = "-", after = "-";
         if (template != null) {
             var fresh = ItemStack.deserializeBytes(reference);
@@ -232,7 +255,7 @@ public final class PhysicalHistory extends JavaPlugin {
         }
         require(Arrays.equals(saved, inventory.getItem(inside).serializeAsBytes()), "Probe changed a physical item");
         results.add(String.join("\t", key, owner, live.getType().name(), Integer.toString(live.getAmount()),
-            storage, similarity, model(live), after, sync, merged));
+            storage, similarity, model(live), after, sync, merged, presentation, variant));
     }
 
     private void finish() throws Exception {

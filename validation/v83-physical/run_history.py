@@ -18,10 +18,14 @@ ROOT = Path.cwd().resolve()
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "core"))
 from scripts.r158_official_addons import verify_records
+from scripts.runtime.energy_location_capacity.compare_native_nbt import compare, decode
+from presentation import SAME, PREFIX, trace
 
 CHANGED = {"alchimiavitae", "fluffymachines", "galactifun", "infinityexpansion2",
            "justenoughguide", "magicexpansion", "networksexp"}
 INCLUDE = CHANGED | {"fastmachines", "flowerpower", "hotbarpets", "infernalexpansion", "supreme"}
+AV_RETIRED = {"AV_COMPRESSED_CARBON", "AV_DAMASCUS_STEEL_INGOT", "AV_HARDENED_METAL_INGOT",
+              "AV_REINFORCED_ALLOY_INGOT", "AV_STEEL_INGOT"}
 LAUNCH = {
     "26.3-273": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
     "26.4-64": "0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea",
@@ -137,6 +141,8 @@ def boot(root, phase, frozen, audit):
     # every intervening restart require the exact file the previous JVM left.
     if phase in ("seed", "sync"):
         expected = MAP[83 if phase == "seed" else 84]
+    elif phase in ("control", "settle"):
+        expected = audit["boots"]["seed"]["map_after"]
     else:
         expected = next(reversed(audit["boots"].values()))["map_after"]
     inputs = frozen | {MAP_PATH: expected}
@@ -213,8 +219,26 @@ def main():
     frozen = install(OLD, jars[83], "26.3-273")
     audit = dict(release_eligible=False, target=TARGET, boots={})
     phases = {}
-    for phase in ("seed", "settle", "baseline"):
+    phases["seed"] = boot(OLD, "seed", frozen, audit)
+
+    # Reopen an independent stopped copy with ONLY automatic chunk repair disabled.
+    # The actual upgrade continues from the original server with its shipped settings.
+    control = ROOT / "control"
+    shutil.copytree(OLD, control)
+    cfg = control / "plugins/Slimefun/config.yml"
+    original_cfg = cfg.read_bytes()
+    flag = b"repair-chunks-on-load: true"
+    require(original_cfg.count(flag) == 1, "Missing v83 chunk repair flag")
+    cfg.write_bytes(original_cfg.replace(flag, b"repair-chunks-on-load: false"))
+    phases["control"] = boot(control, "control", frozen, audit)
+    require((OLD / "plugins/Slimefun/config.yml").read_bytes() == original_cfg, "Changed original config")
+    shutil.rmtree(control)
+    for phase in ("settle", "baseline"):
         phases[phase] = boot(OLD, phase, frozen, audit)
+    evidence = trace(OLD / "history", phases, compare, decode)
+    (EVIDENCE / "presentation.json").write_text(json.dumps(evidence, indent=2))
+    confirmed = {x["key"] for x in evidence if x["verified"]}
+    audit["v83_verified_name_changes"] = len(confirmed)
 
     runtime = ("server.jar", "libraries", "cache", "versions")
     def inventory():
@@ -235,15 +259,28 @@ def main():
     for phase in ("sync", "replay"):
         phases[phase] = boot(NEW, phase, frozen, audit)
     require(inventory() == original, "Historical server changed")
-    require(len({b["pid"] for b in audit["boots"].values()}) == 6, "Separate JVMs required")
+    require(len({b["pid"] for b in audit["boots"].values()}) == 7, "Separate JVMs required")
     issues = []
-    allowed = {"IDENTICAL", "COMPOUND_ORDER"}
+    if len(confirmed) != 25 or confirmed != {r["key"] for r in phases["seed"] if r["key"].startswith(PREFIX)}:
+        issues.append("Incomplete v83 name comparison")
     for phase, rows in phases.items():
         if audit["boots"][phase]["errors"]:
             issues.append(phase + " log")
-        for r in rows:
-            if (r["storage"] not in allowed or r["merge"] == "SPLIT" or
-                    r["sync"] not in {"-", "UNCHANGED", "MODEL_AND_MATCH", "MODEL_ONLY", "CONFLICT", "DEFERRED"}):
+        retired = AV_RETIRED if phase in ("ordinary", "sync", "replay") else set()
+        if {r["key"] for r in rows if r["fresh"] == "UNREGISTERED"} != retired:
+            issues.append(phase + " unexpected registry loss")
+        if phase in ("sync", "replay"):
+            if Counter(r["sync"] for r in rows) != {
+                    "MODEL_AND_MATCH": 431, "UNCHANGED": 3789, "-": 5, "CONFLICT": 1}:
+                issues.append(phase + " unexpected Doctor results")
+            if {r["key"] for r in rows if r["sync"] == "-"} != retired:
+                issues.append(phase + " expected only retired aliases without current templates")
+        for old, r in zip(phases["seed"], rows, strict=True):
+            translated = phase == "settle" and r["key"] in confirmed
+            conflict = r["sync"] == "CONFLICT" and r["key"] == "IE_MOB_DATA_CARD" and r["variant"] == "MISSING"
+            if (any(old[k] != r[k] for k in ("key", "material", "amount", "model_before")) or
+                    (r["storage"] not in SAME and not translated) or r["merge"] == "SPLIT" or
+                    (r["sync"] not in {"-", "UNCHANGED", "MODEL_AND_MATCH"} and not conflict)):
                 issues.append([phase, r["key"], r["storage"], r["merge"], r["sync"]])
     for a, b in zip(phases["sync"], phases["replay"], strict=True):
         if any(a[k] != b[k] for k in ("key", "amount", "owner", "material", "model_before", "model_after", "sync")):
