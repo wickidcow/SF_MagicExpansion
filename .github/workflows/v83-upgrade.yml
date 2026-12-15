@@ -1,0 +1,93 @@
+name: Public v83 to v84 drawer and Tier 14 handoff
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths: ['.github/workflows/v83-upgrade.yml', 'validation/v83-upgrade/**']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  handoff:
+    name: ${{ matrix.os }} Paper 26.3-273 to ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: '26.3-273'}
+          - {os: windows-latest, target: '26.3-273'}
+          - {os: ubuntu-latest, target: '26.4-64'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    env:
+      PAPER_TARGET: ${{ matrix.target }}
+    steps:
+      - name: Keep exact source bytes on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: validation/v83-upgrade
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/SF_NetworksExp
+          ref: 95cd17f501789accbb220de0167e5bdf90c6aeeb
+          path: networks
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/runtime
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: core
+          persist-credentials: false
+          sparse-checkout: scripts/runtime/energy_location_capacity
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Fetch both historical release assets and both verified candidate binaries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wickidcow/Slimefun-Legacy/releases/assets/825095974 -H 'Accept: application/octet-stream' > v83.jar
+          gh api repos/wickidcow/SF_NetworksExp/releases/assets/830192221 -H 'Accept: application/octet-stream' > v70.jar
+          gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/16705329253/zip > v84.jar
+          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > v71.jar
+          fetch_paper() {
+            curl -fsSL --max-time 240 --retry 3 "https://fill-data.papermc.io/v1/objects/$1/paper-$2.jar" -o "$3"
+          }
+          fetch_paper 2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364 26.3-273 paper-old.jar
+          if [[ "$PAPER_TARGET" == 26.3-273 ]]; then
+            cp paper-old.jar paper-new.jar
+          else
+            fetch_paper 0836f9303b8a4e5b251c6029965f81447105d6123247a9e53ed9c212a47a6bea 26.4-64 paper-new.jar
+          fi
+      - name: Seed, reopen, upgrade, migrate, verify, admit, reopen and restore
+        run: python -u validation/v83-upgrade/run_upgrade.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-upgrade-${{ matrix.os }}-${{ matrix.target }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            upgrade.json
+            published/*-console.log
+            published/*.bin
+            published/plugins/native-drawer-doctor-*.properties
+            published/plugins/native-drawer-doctor-*.bin
+            candidate/*-console.log
+            candidate/*.bin
+            candidate/*.json
+            candidate/plugins/native-drawer-doctor-*.txt
+            candidate/plugins/native-drawer-doctor-*.properties
+            restored/restored-console.log
+            restored/*-restored.bin
