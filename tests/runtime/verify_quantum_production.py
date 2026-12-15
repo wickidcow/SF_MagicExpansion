@@ -13,6 +13,10 @@ SCENARIOS = {
     "RETIRED": (10, 0, 100000, True),
     "VOID": (64, 0, 74000, False),
     "NO_SPACE": (60, 0, 100000, False),
+    "PARTIAL_EXACT": (29, 0, 100000, True),
+    "VOID_LOST_RETURN": (64, 0, 100000, True),
+    "ENERGY_MOVED": (30, 0, 99999, True),
+    "FALSE_SUCCESS": (10, 0, 100000, True),
 }
 FAULT = re.compile(
     r"QUANTUM_PRODUCTION_FAILED|Thread failed main thread check|Accessing poi chunk off-main|"
@@ -35,7 +39,7 @@ def verify(root):
         faults = [line for line in console.splitlines() if FAULT.search(line)]
         if faults or "Stopping server" not in console:
             raise ValueError(f"{phase} shutdown or runtime failure {faults[:5]}")
-        expected_holds = 2 if phase == "seed" else 0
+        expected_holds = sum(held for _, _, _, held in SCENARIOS.values()) if phase == "seed" else 0
         if console.count("Quantum production held for manual reconciliation") != expected_holds:
             raise ValueError(f"{phase} had an unexpected number of incidents")
         lines = [line.split("QUANTUM_LEDGER ", 1)[1] for line in console.splitlines() if "QUANTUM_LEDGER " in line]

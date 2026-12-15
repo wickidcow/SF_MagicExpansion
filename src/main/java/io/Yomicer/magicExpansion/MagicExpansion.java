@@ -1,6 +1,7 @@
 package io.Yomicer.magicExpansion;
 
 import io.Yomicer.magicExpansion.Listener.AccelerationUseListener;
+import io.Yomicer.magicExpansion.utils.NetworkStorage;
 import io.Yomicer.magicExpansion.Listener.GuideVirtualGroupClickListener;
 import io.Yomicer.magicExpansion.Listener.RecipePreLoader;
 import io.Yomicer.magicExpansion.Listener.SlimefunRegistryFinalized;
@@ -65,6 +66,7 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
         // Plugin startup logic
         instance = this;
         saveDefaultConfig();
+        NetworkStorage.startQuantumHolds(this);
         ensureDefaultMarketCatalog();
         getLogger().info("§bLoading MagicExpansion...");
         getLogger().info("✦ ✨ Loading MagicExpansion... ✦ | Original MagicExpansion by Yomicer | Maintained by wickidcow");
@@ -212,6 +214,7 @@ public class MagicExpansion extends JavaPlugin implements SlimefunAddon {
 
     @Override
     public void onDisable() {
+        NetworkStorage.stopQuantumHolds();
         if (alternateFishing != null) alternateFishing.shutdown();
         io.Yomicer.magicExpansion.items.misc.weapon.StarShardsSword.shutdown();
         if (pluginInitializer != null) {

@@ -33,7 +33,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitRunnable;
 
-/** Disposable two-JVM test plugin, never packaged with MagicExpansion. */
+/** Disposable restart and rejected-write test plugin, never packaged with MagicExpansion. */
 public final class QuantumProductionRestartProbe extends JavaPlugin {
     private static final long ENERGY = 100_000;
     private static final String HOLD = "magic_quantum_output_hold_v1";
@@ -52,7 +52,11 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         BEFORE_ADD(10, 10, true, true),
         RETIRED(10, 10, true, false),
         VOID(64, 64, false, false),
-        NO_SPACE(60, 60, false, false);
+        NO_SPACE(60, 60, false, false),
+        PARTIAL_EXACT(10, 29, true, false),
+        VOID_LOST_RETURN(60, 64, true, false),
+        ENERGY_MOVED(10, 30, true, false),
+        FALSE_SUCCESS(10, 10, true, true);
 
         final long initial, expected;
         final boolean held, normal;
@@ -71,7 +75,7 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         int calls;
 
         private InterruptedCache(Case scenario, Location destination, ItemStack item) {
-            super(item, scenario.initial, 64L, false, false);
+            super(item, scenario.initial, 64L, scenario == Case.VOID_LOST_RETURN, false);
             this.scenario = scenario;
             this.destination = destination;
         }
@@ -79,6 +83,20 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         @Override
         public synchronized long increaseMatchingAmountLong(ItemStack item, long quantity, boolean exact) {
             check(++calls == 1 && quantity == 20 && exact != scenario.normal, "Repeated or malformed offer");
+            if (scenario == Case.PARTIAL_EXACT) {
+                // Reproduce the original #63 fault, including the inconsistent partial receipt.
+                check(super.increaseMatchingAmountLong(item, quantity - 1, true) == 0, "Partial setup");
+                return 1;
+            }
+            if (scenario == Case.FALSE_SUCCESS) return 0;
+            if (scenario == Case.ENERGY_MOVED) {
+                long left = super.increaseMatchingAmountLong(item, quantity, exact);
+                var source = destination.clone().subtract(1, 0, 0);
+                var data = StorageCacheUtils.getBlock(source);
+                var machine = (EnergyNetComponent) SlimefunItem.getById(data.getSfId());
+                machine.setCharge(source, ENERGY - 1, data);
+                return left;
+            }
             if (scenario == Case.RETIRED) {
                 QuantumCache replacement = new QuantumCache(getItemStack().clone(), 10L, 64L, false, false);
                 check(NetworkQuantumStorage.getCaches().replace(destination, this, replacement), "Retire failed");
@@ -86,7 +104,9 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
             } else if (scenario != Case.BEFORE_ADD) {
                 long remainder = super.increaseMatchingAmountLong(item, quantity, exact);
                 check(remainder == (scenario == Case.SPLIT ? 10 : 0), "Unexpected native remainder");
-                if (scenario == Case.AFTER_SYNC) NetworkQuantumStorage.syncBlock(destination, this);
+                if (scenario == Case.AFTER_SYNC || scenario == Case.VOID_LOST_RETURN) {
+                    NetworkQuantumStorage.syncBlock(destination, this);
+                }
             }
             throw new IllegalStateException("Injected Quantum interruption " + scenario);
         }
@@ -95,7 +115,7 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
     @Override public void onEnable() {
         try {
             phase = Files.readString(ROOT.resolve("phase")).trim();
-            check(phase.equals("seed") || phase.equals("verify"), "Unknown phase");
+            check(java.util.Set.of("seed", "verify", "baseline", "reject", "reopen").contains(phase), "Unknown phase");
             origin = new Location(Bukkit.getWorlds().getFirst(), 17120, 96, 17120);
             for (Case scenario : Case.values()) {
                 Slimefun.getTickerTask().pauseMachineTicker(at(scenario, false));
@@ -108,7 +128,7 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
     }
 
     private Location at(Case scenario, boolean target) {
-        return origin.clone().add(scenario.ordinal() * 2 + (target ? 1 : 0), 0, 0);
+        return origin.clone().add((scenario.ordinal() % 8) * 2 + (target ? 1 : 0), 0, scenario.ordinal() / 8 * 2);
     }
 
     private void start() {
@@ -158,6 +178,11 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
                                 || StorageCacheUtils.getMenu(at(scenario, true)) == null) return;
                     }
                     cancel();
+                    if (!phase.equals("verify")) {
+                        rejectedCharge();
+                        pass();
+                        return;
+                    }
                     for (Case scenario : Case.values()) {
                         var target = at(scenario, true);
                         var data = StorageCacheUtils.getBlock(target);
@@ -178,6 +203,53 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
                 }
             }
         }.runTaskTimer(this, 1L, 5L);
+    }
+
+    // Run only on a copy of the seeded, stopped test world with the pinned #747 controller.
+    // Reject the source's queued writes after cache mutation, leaving the target fully writable.
+    @SuppressWarnings("unchecked")
+    private void rejectedCharge() throws Exception {
+        var source = at(Case.CONTROL, false);
+        var target = at(Case.CONTROL, true);
+        var from = StorageCacheUtils.getBlock(source);
+        var to = StorageCacheUtils.getBlock(target);
+        if (!NetworkQuantumStorage.getCaches().containsKey(target)) {
+            storage.getBlockTicker().tick(target.getBlock(), storage, to);
+        }
+        var cache = NetworkQuantumStorage.getCaches().get(target);
+        var machine = (EnergyNetComponent) stacked;
+        boolean reopen = phase.equals("reopen");
+        boolean baseline = phase.equals("baseline");
+        check(from.getData(HOLD) == null, "Rejected core hold unexpectedly present");
+        check(machine.getChargeLong(source, from) == 74000, "Unexpected cold source energy");
+        check(cache.getAmountLong() == (reopen ? 50 : 30), "Unexpected cold stock");
+        check(NetworkStorage.isQuantumOutputHeld(source) == reopen, "Independent stop mismatch");
+        check(!NetworkStorage.isQuantumOutputHeld(at(Case.AFTER_ADD, false)), "Unrelated producer stopped");
+        if (!reopen) {
+            var controller = Slimefun.getDatabaseManager().getBlockDataController();
+            var field = controller.getClass().getDeclaredField("pendingUniversalMigrations");
+            field.setAccessible(true);
+            var pending = (java.util.Map<String, Object>) field.get(controller);
+            Object sentinel = new Object();
+            String location = from.getKey();
+            check(pending.putIfAbsent(location, sentinel) == null, "Source already pending");
+            try {
+                stacked.getBlockTicker().tick(source.getBlock(), stacked, from);
+            } finally {
+                check(pending.remove(location, sentinel), "Test guard changed");
+            }
+            check((from.getData(HOLD) != null) == !baseline, "Unexpected in-memory hold");
+        }
+        check(NetworkStorage.isQuantumOutputHeld(source) == !baseline, "Lost source suspension");
+        if (!baseline) {
+            for (int i = 0; i < 3; i++) stacked.getBlockTicker().tick(source.getBlock(), stacked, from);
+        }
+        long charge = machine.getChargeLong(source, from);
+        check(charge == (reopen ? 74000 : 48000), "Energy was retried or silently adjusted");
+        check(cache.getAmountLong() == 50 && "50".equals(to.getData("stored_amount")), "Stock replayed");
+        check(countLocal(from.getBlockMenu(), cache.getItemStack()) == 0, "Unexpected local output");
+        getLogger().info("REJECTED_DEBIT " + phase + " stock=50 local=0 energy=" + charge
+                + " held=" + NetworkStorage.isQuantumOutputHeld(source) + " coreMarker=" + (from.getData(HOLD) != null));
     }
 
     private SlimefunBlockData create(Location location, SlimefunItem item) {
@@ -255,14 +327,18 @@ public final class QuantumProductionRestartProbe extends JavaPlugin {
         if (scenario.held) {
             String marker = from.getData(HOLD);
             check(marker != null && marker.contains("offered=20"), scenario + " lost incident");
+            check(marker.contains("energyBefore=" + ENERGY) && marker.contains("cost="), "Missing energy evidence");
             for (int i = 0; i < 3; i++) machine.getBlockTicker().tick(source.getBlock(), machine, from);
             check(marker.equals(from.getData(HOLD)), "Hold changed");
         }
         QuantumCache cache = NetworkQuantumStorage.getCaches().get(target);
         long charge = ((EnergyNetComponent) machine).getChargeLong(source, from);
         long cost = scenario.normal ? FishOutputMachine.ENERGY_CONSUMPTION : FishOutputMachineStack.ENERGY_CONSUMPTION;
-        check(charge == ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost), scenario + " energy " + charge);
-        check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == (scenario == Case.VOID)
+        long expectedEnergy = scenario == Case.ENERGY_MOVED ? ENERGY - 1
+                : ENERGY - (scenario.held || scenario == Case.NO_SPACE ? 0 : cost);
+        check(charge == expectedEnergy, scenario + " energy " + charge);
+        boolean voiding = scenario == Case.VOID || scenario == Case.VOID_LOST_RETURN;
+        check(cache.getAmountLong() == scenario.expected && cache.isVoidExcess() == voiding
                 && Long.toString(scenario.expected).equals(to.getData("stored_amount")), scenario + " balance");
         checkItem(scenario, "fish", menu.getItemInSlot(49));
         checkItem(scenario, "binding", menu.getItemInSlot(50));

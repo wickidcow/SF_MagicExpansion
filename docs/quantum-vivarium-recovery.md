@@ -9,7 +9,11 @@ This applies to a normal, simple or stacked vivarium whose Void Touch points to 
 3. Check both locations, the Void Touch binding, the storage template, the stored amount, the local output and the machine's energy. The incident records the offered quantity and the last confirmed state. That record alone cannot establish what reached disk.
 4. If either side is uncertain, keep the machine paused. Preserve the evidence and use a matched backup from before the incident for recovery. Never clear `magic_quantum_output_hold_v1`, force a second insertion or restore one side of the transfer independently to make production resume.
 
-A source hold stops subsequent production, including local output fallback. Restarting does not reconcile a held operation. Check the console for a second warning if the original source could no longer record the hold. In that case the in-memory stop lasts only until shutdown.
+A source hold stops subsequent production, including local output fallback. Restarting does not reconcile a held operation. Check the console for a second warning if the original source could no longer record the hold. MagicExpansion also records the source independently in `plugins/magicexpansion/quantum-holds/` using its world UUID and block coordinates. Back up that directory together with the database. A stop file still applies after restart even if the database rejected the original marker. A replacement machine at those coordinates also stays paused.
+
+Keep the full incident record, including empty or incomplete files. If the directory is unreadable or a file name cannot identify the source, all three vivarium variants pause. Correct the access problem or restore the matched backup while the server is stopped. Never delete a stop file to force production.
+
+Only failed operations enqueue an independent record. The background writer has a bounded queue. Review any warning about unconfirmed or unfinished writes before restarting. A crash before the record reaches disk can still lose it.
 
 ## How the integration handles a failed call
 
@@ -21,6 +25,6 @@ The server can persist inventory, stock and energy at different times. A crash o
 
 ## Reproducing the restart test
 
-[The validation workflow](https://github.com/wickidcow/SF_MagicExpansion/blob/e8bd149ed5207f7c98c70e36ba0453f5e3351a74/.github/workflows/quantum-production.yml) shows the pinned Paper launchers, isolated world settings, test plugin descriptor, classpath and receipt checks. Use a fresh disposable world and an explicitly verified candidate JAR. The fixture creates 16 blocks, injects failures into test caches, pauses the associated tickers and shuts down the server twice. Never install the probe in a live world.
+[The validation workflow](https://github.com/wickidcow/SF_MagicExpansion/blob/e8bd149ed5207f7c98c70e36ba0453f5e3351a74/.github/workflows/quantum-production.yml) shows the pinned Paper launchers, isolated world settings, test plugin descriptor, classpath and receipt checks. Use a fresh disposable world and an explicitly verified candidate JAR. The original fixture uses eight pairs. The extended fixture uses twelve and can also exercise a rejected energy write with a disposable copy of the saved control. Never install the probe in a live world.
 
-The first JVM saves eight machine and storage pairs. The second checks the reloaded quantities, energy, binding, template and hold state. Run the Python verifier with the pinned Slimefun Legacy `scripts/runtime/energy_location_capacity` directory on `PYTHONPATH`. It rejects incomplete ledgers and shutdown faults. It compares every typed native item field, preserving list order and numeric types while ignoring the order of compound keys.
+The first JVM saves the machine and storage pairs. The second checks the reloaded quantities, energy, binding, template and hold state. Run the Python verifier with the pinned Slimefun Legacy `scripts/runtime/energy_location_capacity` directory on `PYTHONPATH`. It rejects incomplete ledgers and shutdown faults. It compares every typed native item field, preserving list order and numeric types while ignoring the order of compound keys.
