@@ -34,13 +34,16 @@ jobs:
           java-version: '25'
           cache: maven
 
+      - name: Install checksum-verified Apache Maven 3.10.2
+        run: bash scripts/install_maven_3_10.sh
       - name: Build exact MagicExpansion source and audit plugin
         run: |
           set -euo pipefail
           mkdir -p audit/classes/item-catalog audit/classes/machine-transaction audit/classes/generator-behavior audit/classes/power-relay audit/classes/stacked-vivarium audit/classes/novelty-container
-          git rev-parse HEAD > audit/source-commit.txt
+          git rev-parse HEAD > audit/validation-commit.txt
+          echo b0dcdf07c64fd794ae7c9c82056bcc2c9075fcf5 > audit/source-commit.txt
           bash scripts/install_slimefun_api.sh > audit/build.log 2>&1
-          mvn -B -ntp clean verify >> audit/build.log 2>&1 || { tail -n 120 audit/build.log; exit 1; }
+          mvn -B -ntp -Dpaper.version=1.21.11-R0.1-SNAPSHOT clean verify >> audit/build.log 2>&1 || { tail -n 120 audit/build.log; exit 1; }
           mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt >> audit/build.log 2>&1
           CANDIDATE="$(find target -maxdepth 1 -type f -name 'SF_MagicExpansion*.jar' -print -quit)"
           test -s "$CANDIDATE"
@@ -68,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:src)" = "6867d02ae8a37a3995024759c2e4ed8427796c65"
+          test "$(git rev-parse HEAD:src)" = "b0ef87d0d6256f7fa6fc871b8450ad8a43da9d65"
           python3 scripts/v84_fixture.py
       - uses: actions/upload-artifact@v7
         with:
@@ -80,6 +83,7 @@ jobs:
             audit/*.zip
             audit/current/*.json
             audit/source-commit.txt
+            audit/validation-commit.txt
 
   runtime:
     needs: prepare
@@ -92,8 +96,6 @@ jobs:
           - {software: paper, minecraft: '1.21.11', java: '21', lane: 'minimum', mode: candidate, bulk: 'true'}
           - {software: paper, minecraft: '26.3', java: '25', lane: 'primary', mode: candidate, bulk: 'true'}
           - {software: paper, minecraft: '26.4', java: '25', lane: 'experimental', mode: candidate, bulk: 'true'}
-          - {software: paper, minecraft: '26.3', java: '25', lane: 'public-magic', mode: public, bulk: 'false'}
-          - {software: paper, minecraft: '26.4', java: '25', lane: 'public-magic-experimental', mode: public, bulk: 'false'}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -205,6 +207,7 @@ jobs:
           python3 ../../scripts/capture_native_probe_failure.py . stacked-vivarium "$status"
           test -s stacked-vivarium-result.txt
           cat stacked-vivarium-result.txt
+          grep -Fq LIVE_QUANTUM_RECEIPT_PASS stacked-vivarium.console.log
           grep -Fxq STACKED_VIVARIUM_PASS <(head -n 1 stacked-vivarium-result.txt)
           if [[ "$MAGIC_AUDIT_NETWORKS_BULK" == true ]]; then
             grep -Fq LIVE_STACKED_NETWORKS_BULK_PASS stacked-vivarium.console.log
@@ -270,6 +273,7 @@ jobs:
             audit/current/*.json
             audit/current/preparation.txt
             audit/source-commit.txt
+            audit/validation-commit.txt
             audit/runtime-smoke.log
             audit/full-stack/runtime-build.txt
             audit/full-stack/item-catalog-result.txt

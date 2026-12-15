@@ -157,10 +157,33 @@ network_pin.update(plugin_version='1.0.71', bytes=len(network), sha256=sha(netwo
 verify_binary(network, network_pin)
 replace(network_pin['repository'], pins[2][-1], '1.0.71', pins[2][2], network)
 magic_name = 'SF_MagicExpansion1.1.23.jar'
-for mode in ('public', 'candidate'):
+# Keep the exact published Magic control from 49431535988 separate.
+# Cross-check the PR binary against the canonical JAR used in the native two-JVM test.
+magic = ['SF_MagicExpansion', 49436492110, 'b0dcdf07c64fd794ae7c9c82056bcc2c9075fcf5', 16832195660, 'fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322', magic_name]
+native = ['SF_MagicExpansion', 49435424242, '41a2716a0157b861eab6eed1419908a4f595e2f4',
+          16831935275, 'fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322', magic_name]
+
+
+def contents(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as jar:
+        assert len(set(jar.namelist())) == len(jar.namelist()) and jar.testzip() is None
+        return {n: sha(jar.read(n)) for n in jar.namelist() if not n.endswith('/')}
+
+
+candidate = artifact(magic)
+assert candidate == artifact(native)
+print("MAGIC_NATIVE_AND_PR_BYTE_MATCH", sha(candidate), flush=True)
+payload = contents(candidate)
+for label, other in [('rebuilt', (Path('target') / magic_name).read_bytes())]:
+    same = contents(other)
+    changed = [key for key in sorted(set(payload) | set(same)) if payload.get(key) != same.get(key)]
+    assert not changed, (label, changed[:25])
+    print('MAGIC_PAYLOAD_MATCH', label, len(payload), 'entries', sum(k.endswith('.class') for k in payload))
+pins.extend([magic, native])
+for mode in ('candidate',):
     if mode == 'candidate':
         replace('wickidcow/SF_MagicExpansion', magic_name, '1.1.23',
-                '1f8114b96cc3eedc645a8f4cafc4d0ad43aab2bc', (Path('target') / magic_name).read_bytes())
+                magic[2], candidate)
     manifest.update(build_mode='qualification-only', release_eligible=False,
                     magic_mode=mode, qualification_inputs=pins)
     files['SF_ADDON_MANIFEST.json'] = json.dumps(manifest, indent=2).encode()
