@@ -1,0 +1,61 @@
+name: Shipped v83 physical item census
+on:
+  push:
+    branches: ['validation/v84-networks-95cd17f5']
+    paths: ['.github/workflows/v83-physical.yml', 'validation/v83-physical/**']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  history:
+    name: Physical chest handoff from 26.3 to ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ['26.3-273', '26.4-64']
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      HISTORY_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: validation/v83-physical
+      - uses: actions/checkout@v6
+        with:
+          repository: wickidcow/Slimefun-Legacy
+          ref: 3cb1302d8965ab8142cd633b852faf8c93bfdbee
+          path: core
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/runtime/historical_networks_handoff
+            compatibility
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Fetch published v83 core and bundle and the verified 45-addon candidate archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wickidcow/Slimefun-Legacy/releases/assets/825095974 -H 'Accept: application/octet-stream' > v83.jar
+          gh api repos/wickidcow/Slimefun-Legacy/releases/assets/825095969 -H 'Accept: application/octet-stream' > r158.zip
+          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16834996263/zip > fixtures.zip
+      - name: Seed once, stabilize, compare ordinary startup, matching configuration and replay
+        run: python -B -u validation/v83-physical/run_history.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: physical-history-${{ matrix.target }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            evidence/*.json
+            evidence/*.tsv
+            evidence/*.log
