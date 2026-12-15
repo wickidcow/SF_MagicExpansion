@@ -202,18 +202,22 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
 
             @Override
             public void tick(Block b, SlimefunItem sf, SlimefunBlockData data) {
-                FishOutputMachineStack.this.tick(b);
+                if (NetworkStorage.canAccess(b.getLocation()) && data != null && data.isDataLoaded()
+                        && !data.isPendingRemove() && StorageCacheUtils.getBlock(b.getLocation()) == data) {
+                    FishOutputMachineStack.this.tick(b);
+                }
             }
 
             @Override
             public boolean isSynchronized() {
-                return false;
+                // Run inventory, energy and storage mutations on the owner thread.
+                return true;
             }
         });
     }
     protected void tick(Block block) {
         BlockMenu inv = StorageCacheUtils.getMenu(block.getLocation());
-        if (inv == null) {
+        if (inv == null || NetworkStorage.isQuantumOutputHeld(block.getLocation())) {
             return;
         }
 
@@ -389,6 +393,7 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
                             int z = container.get(KEY_Z, PersistentDataType.INTEGER);
 
                             Location targetLocation = new Location(world, x, y, z);
+                            if (!NetworkStorage.canAccess(targetLocation)) return;
                             SlimefunItem sfItem = StorageCacheUtils.getSlimefunItem(targetLocation);
 
                             if (sfItem instanceof CargoCoreMore) {
@@ -396,10 +401,8 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
                                     removeCharge(block.getLocation(), getEnergyConsumption());
                                 }
                             } else if (NetworkStorage.isQuantumStorageBlock(sfItem)) {
-                                if (NetworkStorage.storeToQuantumStorageBlockExact(
-                                        targetLocation, outItems, outAmount)) {
-                                    removeCharge(block.getLocation(), getEnergyConsumption());
-                                }
+                                NetworkStorage.produceQuantum(inv, this, getEnergyConsumption(),
+                                        targetLocation, outItems, outAmount, true);
                             } else {
                                 // 绑定目标已被销毁或不是可存储方块：提示玩家，不扣电
                                 showDeadTargetWarning(inv);
@@ -470,10 +473,11 @@ public class FishOutputMachineStack extends MenuBlock implements EnergyNetCompon
         }
 
         SlimefunBlockData data = StorageCacheUtils.getBlock(loc);
-        if (data == null || !hasStoredItem(data, item)) {
+        if (data == null) {
             return false;
         }
 
+        // Admission and the count check belong to the same guarded scan.
         return FishOutputMachine.storeItemToExistingSlotCachedLongExact(
                 data, item, amountToStore);
     }

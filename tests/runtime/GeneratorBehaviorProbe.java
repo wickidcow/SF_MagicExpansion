@@ -40,7 +40,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Real-server behavior checks for MagicExpansion's special generator families. */
 public final class GeneratorBehaviorProbe extends JavaPlugin {
-    private final List<Chunk> heldChunks = new ArrayList<>();
+    private final FixtureChunkTickets tickets = new FixtureChunkTickets(this);
 
     @Override
     public void onEnable() {
@@ -57,7 +57,7 @@ public final class GeneratorBehaviorProbe extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        for (Chunk chunk : heldChunks) chunk.removePluginChunkTicket(this);
+        tickets.close();
     }
 
     private void runProbe() {
@@ -78,6 +78,11 @@ public final class GeneratorBehaviorProbe extends JavaPlugin {
     }
 
     private void finish(List<String> passes, List<String> failures) {
+        try {
+            tickets.assertEmpty();
+        } catch (IllegalStateException incomplete) {
+            failures.add("Fixture cleanup: " + incomplete.getMessage());
+        }
         StringBuilder result = new StringBuilder();
         result.append(failures.isEmpty() ? "GENERATOR_BEHAVIOR_PASS\n" : "GENERATOR_BEHAVIOR_FAIL\n");
         result.append("cases=7\n");
@@ -370,9 +375,7 @@ public final class GeneratorBehaviorProbe extends JavaPlugin {
     private Fixture createFixture(SlimefunItem item, Location location) {
         World world = location.getWorld();
         check(world != null, "Fixture world is null");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
         blocks.getChunkData(chunk);
@@ -398,6 +401,7 @@ public final class GeneratorBehaviorProbe extends JavaPlugin {
                 location.getBlock().getRelative(face).setType(Material.AIR, false);
             }
             location.getBlock().setType(Material.AIR, false);
+            tickets.release(location);
         } catch (Throwable error) {
             getLogger().log(Level.WARNING, "Generator fixture cleanup failed at " + location, error);
         }

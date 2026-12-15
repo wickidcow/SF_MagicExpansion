@@ -60,7 +60,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  * ticker at each disposable location so the probe controls each transaction.</p>
  */
 public final class MachineTransactionProbe extends JavaPlugin {
-    private final List<Chunk> heldChunks = new ArrayList<>();
+    private final FixtureChunkTickets tickets = new FixtureChunkTickets(this);
     private final List<Location> created = new ArrayList<>();
 
     @Override
@@ -78,9 +78,7 @@ public final class MachineTransactionProbe extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        for (Chunk chunk : heldChunks) {
-            chunk.removePluginChunkTicket(this);
-        }
+        tickets.close();
     }
 
     private void runProbe() throws Exception {
@@ -341,6 +339,8 @@ public final class MachineTransactionProbe extends JavaPlugin {
                     + error.getClass().getSimpleName() + ": " + error.getMessage());
         }
 
+        tickets.assertEmpty();
+        getLogger().info("FIXTURE_TICKETS_RELEASED");
         StringBuilder result = new StringBuilder();
         result.append(failures.isEmpty() ? "MACHINE_TRANSACTION_PASS\n" : "MACHINE_TRANSACTION_FAIL\n");
         result.append("recipe_machines=").append(recipeMachines.size()).append('\n');
@@ -750,9 +750,7 @@ public final class MachineTransactionProbe extends JavaPlugin {
     private Fixture createFixture(SlimefunItem item, Location location) {
         World world = location.getWorld();
         check(world != null, "Fixture world is null");
-        Chunk chunk = world.getChunkAt(location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        chunk.addPluginChunkTicket(this);
-        heldChunks.add(chunk);
+        Chunk chunk = tickets.hold(location);
 
         BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
         blocks.getChunkData(chunk);
@@ -802,8 +800,9 @@ public final class MachineTransactionProbe extends JavaPlugin {
             BlockDataController blocks = Slimefun.getDatabaseManager().getBlockDataController();
             blocks.removeBlockData(location);
             location.getBlock().setType(Material.AIR, false);
+            tickets.release(location);
         } catch (Throwable error) {
-            getLogger().log(Level.WARNING, "Could not fully clean machine fixture at " + location, error);
+            throw new IllegalStateException("Could not fully clean machine fixture at " + location, error);
         }
     }
 
