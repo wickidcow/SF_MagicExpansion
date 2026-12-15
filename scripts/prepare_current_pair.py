@@ -12,11 +12,12 @@ CORE_SOURCE = '426d9a6bcd9f2085c0483ff8880ec8819e602b4a'
 CORE_SHA = 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'
 BUNDLE_SHA = '7c8f13f81dfe2ffa87240a312059222148460a91fedba3f3afffcaf63f7af040'
 BUNDLE_TRANSPORT_SHA = 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'
-NETWORK_SOURCE = '990bbeb9a4a09e675b1c03f4d20540c44cac0e3d'
-NETWORK_SHA = 'fb40091edb65c2f23194b8e2d5ab57ca7e9414df327cc31928114d2dfbf70acb'
+NETWORK_SOURCE = '95cd17f501789accbb220de0167e5bdf90c6aeeb'
+NETWORK_SHA = 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'
 NETWORK_NAME = 'SF_Networks1.0.71.jar'
 NETWORK_BASELINE_NAME = 'SF_Networks1.0.70.jar'
-MAGIC_NAME = 'SF_MagicExpansion1.1.23.jar'
+MAGIC_BASELINE_NAME = 'SF_MagicExpansion1.1.23.jar'
+MAGIC_NAME = 'SF_MagicExpansion1.1.24.jar'
 BUNDLE_NAME = 'SF_Addons_1.21.11-26.3.zip'
 CORE_NAME = 'Slimefun-Legacy4.1.83.jar'
 
@@ -56,6 +57,8 @@ def verify_jar(data, expected_plugin, expected_version):
 
 
 def prepare(core_path, bundle_path, network_path, magic_path, source, out):
+    if not __debug__:
+        raise RuntimeError('Pair qualification requires assertions')
     assert re.fullmatch('[0-9a-f]{40}', source)
     core = exact_artifact(core_path, CORE_NAME, CORE_SHA)
     with zipfile.ZipFile(io.BytesIO(core)) as z:
@@ -64,7 +67,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     baseline = exact_artifact(bundle_path, BUNDLE_NAME, BUNDLE_SHA, BUNDLE_TRANSPORT_SHA)
     network = exact_artifact(network_path, NETWORK_NAME, NETWORK_SHA)
     magic = magic_path.read_bytes()
-    if len(network) != 1695183:
+    if len(network) != 1932100:
         raise ValueError('Unexpected exact Networks raw JAR length')
     verify_jar(network, 'Networks', '1.0.71')
     with zipfile.ZipFile(io.BytesIO(network)) as jar:
@@ -72,7 +75,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         if sha(parser) != '1678cbcc8746f0fc2d6a6b6eb70d63b1c7d96962bffb8e054463b455a6576699':
             raise ValueError('Unexpected corrected Networks parser bytes')
 
-    verify_jar(magic, 'magicexpansion', '1.1.23')
+    verify_jar(magic, 'magicexpansion', '1.1.24')
     members = archive(baseline)
     manifest = json.loads(members['SF_ADDON_MANIFEST.json'])
     assert manifest['bundle_revision'] == 160 and manifest['core_source_commit'] == CORE_SOURCE
@@ -84,7 +87,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         f"{r['sha256']}  {r['jar']}" for r in rows)
     candidates = {
         'wickidcow/SF_NetworksExp': (NETWORK_NAME, '5f1823ef3bfdf48dd7138fc8dff76f68d3062c51',
-                                    NETWORK_SOURCE, network, 16018547081),
+                                    NETWORK_SOURCE, network, 16829251103),
         'wickidcow/SF_MagicExpansion': (MAGIC_NAME, '015fe33d409f873fb1d31f0a09734f89277edf31',
                                        source, magic, None),
     }
@@ -94,7 +97,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         if row['repository'] not in candidates:
             continue
         name, previous, commit, data, artifact = candidates[row['repository']]
-        old_name = NETWORK_BASELINE_NAME if name == NETWORK_NAME else name
+        old_name = NETWORK_BASELINE_NAME if name == NETWORK_NAME else MAGIC_BASELINE_NAME
         old_version = '1.0.70' if name == NETWORK_NAME else '1.1.23'
         assert row['jar'] == old_name and row['commit'] == previous and row['version'] == old_version
         if old_name != name:
@@ -105,7 +108,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
                     'storage_pair_receipt', 'platform_support_evidence'):
             row.pop(key, None)
         row.update(commit=commit, jar=name, source_jar=name,
-                   version='1.0.71' if name == NETWORK_NAME else old_version, sha256=sha(data),
+                   version='1.0.71' if name == NETWORK_NAME else '1.1.24', sha256=sha(data),
                    experimental_candidate={'publication': 'NOT_PUBLISHED', 'artifact': artifact})
         members[name] = data
     manifest['item_catalog_audit'] = {'publication': 'NOT_PUBLISHED', 'baseline_revision': 160,
@@ -123,10 +126,12 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     actual = archive((out / 'item-audit-bundle.zip').read_bytes())
     assert len([n for n in actual if n.endswith('.jar')]) == 45
     assert all(actual[n] == b for n, b in unchanged.items())
-    assert NETWORK_BASELINE_NAME not in actual
+    assert NETWORK_BASELINE_NAME not in actual and MAGIC_BASELINE_NAME not in actual
     assert actual[NETWORK_NAME] == network and actual[MAGIC_NAME] == magic
     final_rows = json.loads(actual['SF_ADDON_MANIFEST.json'])['addons']
     assert {n for n in actual if n.endswith('.jar')} == {r['jar'] for r in final_rows}
+    assert {(r['jar'], r['version'], r['commit']) for r in final_rows if r['repository'] in candidates} == {
+        (NETWORK_NAME, '1.0.71', NETWORK_SOURCE), (MAGIC_NAME, '1.1.24', source)}
     assert all(sha(actual[r['jar']]) == r['sha256'] for r in final_rows)
     assert sorted(actual['SHA256SUMS.txt'].decode().splitlines()) == sorted(
         f"{r['sha256']}  {r['jar']}" for r in final_rows)

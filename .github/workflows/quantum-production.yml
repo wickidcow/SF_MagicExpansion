@@ -1,4 +1,4 @@
-name: Native Quantum interruption and Fluffy Barrel conservation
+name: Native Quantum debit rejection and Fluffy Barrel conservation
 on:
   push:
     branches: ['validation/v84-networks-95cd17f5']
@@ -41,16 +41,20 @@ jobs:
           gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16827988958/zip > jars/Networks.jar
           echo "abe1f478594a3d65d165fe87a77147a6116c07b0084b093f6c01129a9d1a6403  jars/Slimefun.jar" | sha256sum -c
           echo "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa  jars/Networks.jar" | sha256sum -c
-          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16832195660/zip > jars/MagicExpansion.jar
-          echo "fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322  jars/MagicExpansion.jar" | sha256sum -c
+          gh api repos/wickidcow/SF_MagicExpansion/actions/artifacts/16832195660/zip > previous.jar
+          echo "fd317eb20d7305cda2804d561cca5c7a4f8c1344ff27793e98a20bcd63836322  previous.jar" | sha256sum -c
           mkdir barrel-jars
           gh api repos/wickidcow/SF_FluffyMachines/releases/assets/827144128 -H 'Accept: application/octet-stream' > barrel-jars/SF_FluffyMachines26.2.26.jar
           echo 'e60628ecde23b4149b386e7ab0b9ee5a684e105cb5fc9e396455218393d988a8  barrel-jars/SF_FluffyMachines26.2.26.jar' | sha256sum -c -
+      - name: Install checksum-verified Apache Maven 3.10.2
+        run: bash scripts/install_maven_3_10.sh
       - name: Compile the probe with the tested canonical binaries
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:src)" = "b0ef87d0d6256f7fa6fc871b8450ad8a43da9d65"
+          test "$(git rev-parse HEAD:src)" = "459b3b9c870ee57a09bf6891d82f6c71c613c016"
           bash scripts/install_slimefun_api.sh
+          mvn -B -ntp -Dpaper.version=1.21.11-R0.1-SNAPSHOT clean verify
+          cp target/SF_MagicExpansion1.1.24.jar jars/MagicExpansion.jar
           mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=classpath.txt
           mkdir classes
           javac --release 21 -proc:none -cp "jars/*:$(cat classpath.txt)" -d classes tests/runtime/QuantumProductionRestartProbe.java
@@ -61,7 +65,7 @@ jobs:
           javac --release 21 -proc:none -cp "jars/*:barrel-jars/*:$(cat classpath.txt)" -d barrel-classes "$source/R135FluffyNetworksProbe.java"
           cp "$source/plugin.yml" barrel-classes/
           jar --create --file barrel-jars/R135FluffyNetworksProbe.jar -C barrel-classes .
-          sha256sum jars/*.jar barrel-jars/*.jar | tee inputs.txt
+          sha256sum jars/*.jar barrel-jars/*.jar previous.jar | tee inputs.txt
       - uses: actions/upload-artifact@v7
         with:
           name: temporary-quantum-fixture
@@ -70,6 +74,7 @@ jobs:
             jars/*.jar
             barrel-jars/*.jar
             inputs.txt
+            previous.jar
           if-no-files-found: error
 
   restart:
@@ -149,6 +154,24 @@ jobs:
             test -s "quantum-probe/$phase.pass" || { tail -150 "$phase.log"; exit 1; }
           done
           PYTHONPATH=../core/scripts/runtime/energy_location_capacity python3 ../tests/runtime/verify_quantum_production.py .
+      - name: Compare rejected writes on independent copies of the verified, stopped control
+        run: |
+          set -euo pipefail
+          sha256sum -c inputs.txt
+          cp -a native baseline
+          cp previous.jar baseline/plugins/MagicExpansion.jar
+          for phase in baseline reject reopen; do
+            directory=native
+            if [[ "$phase" == baseline ]]; then directory=baseline; fi
+            (
+              cd "$directory"
+              echo "$phase" > quantum-probe/phase
+              timeout -k 20s 270s java -Dterminal.jline=false -Xms512M -Xmx3G -jar server.jar --nogui > "$phase.log" 2>&1 || { tail -120 "$phase.log"; exit 1; }
+              test -s "quantum-probe/$phase.pass" || { tail -120 "$phase.log"; exit 1; }
+              grep -F REJECTED_DEBIT "$phase.log"
+            )
+          done
+          python3 tests/runtime/verify_quantum_rejection.py .
       - name: Test actual Fluffy barrel ticker and Networks withdrawals in an independent disposable world
         if: always() && hashFiles('native/server.jar') != ''
         run: |
@@ -187,6 +210,9 @@ jobs:
           path: |
             inputs.txt
             native/*.log
+            baseline/baseline.log
+            baseline/quantum-probe/baseline.pass
+            native/plugins/*/quantum-holds/*.hold
             barrel/*.log
             barrel/result.json
             barrel/plugins/R135FluffyNetworksProbe/result.txt

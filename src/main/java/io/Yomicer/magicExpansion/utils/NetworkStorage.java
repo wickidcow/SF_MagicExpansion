@@ -9,6 +9,7 @@ import io.github.thebusybiscuit.slimefun4.utils.SlimefunUtils;
 import me.mrCookieSlime.Slimefun.api.inventory.BlockMenu;
 import io.Yomicer.magicExpansion.utils.compat.ItemStackHelper;
 import io.github.thebusybiscuit.slimefun4.core.attributes.EnergyNetComponent;
+import io.github.thebusybiscuit.slimefun4.core.networks.energy.EnergyNetComponentType;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -28,8 +29,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 /**
@@ -530,11 +529,30 @@ public final class NetworkStorage {
     }
 
     private static final String OUTPUT_HOLD_KEY = "magic_quantum_output_hold_v1";
-    private static final Set<Location> OUTPUT_HOLDS = ConcurrentHashMap.newKeySet();
+    private static volatile QuantumHoldJournal holds;
+
+    public static synchronized void startQuantumHolds(MagicExpansion plugin) {
+        if (holds != null) holds.close();
+        holds = new QuantumHoldJournal(plugin.getDataFolder().toPath().resolve("quantum-holds"), plugin.getLogger());
+    }
+
+    public static synchronized void stopQuantumHolds() {
+        if (holds != null) holds.close();
+    }
+
+    private static QuantumHoldJournal.Source key(Location source) {
+        return new QuantumHoldJournal.Source(source.getWorld().getUID(),
+                source.getBlockX(), source.getBlockY(), source.getBlockZ());
+    }
+
+    private static boolean suspended(Location source) {
+        var journal = holds;
+        return journal == null || journal.pausedAll() || (journal.hasHolds() && journal.contains(key(source)));
+    }
 
     /** A fault stops this source rather than replaying an unconfirmed production cycle. */
     public static boolean isQuantumOutputHeld(Location source) {
-        if (OUTPUT_HOLDS.contains(source)) return true;
+        if (suspended(source)) return true;
         SlimefunBlockData data = StorageCacheUtils.getBlock(source);
         return data != null && data.getData(OUTPUT_HOLD_KEY) != null;
     }
@@ -544,7 +562,8 @@ public final class NetworkStorage {
     }
 
     private static void hold(Location source, SlimefunBlockData owner, String detail, Throwable failure) {
-        if (!OUTPUT_HOLDS.add(source.clone())) return;
+        // Record the stop independently before asking the possibly failing block store for another write.
+        if (!holds.pause(key(source), detail)) return;
         MagicExpansion.getInstance().getLogger().log(Level.SEVERE,
                 "Quantum production held for manual reconciliation at " + source
                         + " (" + detail + "). Output and automatic retries are suspended.", failure);
@@ -559,9 +578,7 @@ public final class NetworkStorage {
             } else if (data != owner || data == null || data.isPendingRemove() || !data.isDataLoaded()) {
                 throw new IllegalStateException("Original source unavailable");
             }
-        } catch (RuntimeException markerFailure) {
-            // The process-local hold remains active. Core setData is not a durable
-            // transaction acknowledgement, so a restart still requires review.
+        } catch (RuntimeException | LinkageError markerFailure) {
             MagicExpansion.getInstance().getLogger().log(Level.SEVERE,
                     "Could not record Quantum output hold in source block data at " + source, markerFailure);
         }
@@ -576,7 +593,9 @@ public final class NetworkStorage {
         Location source = menu.getLocation();
         if (offered <= 0 || cost <= 0 || !canAccess(source) || !canAccess(target)) return -1;
         SlimefunBlockData owner = StorageCacheUtils.getBlock(source);
-        if (owner == null || !ownsSource(source, owner, menu, machine)) return -1;
+        if (owner == null || !ownsSource(source, owner, menu, machine)
+                || machine.getEnergyComponentType() != EnergyNetComponentType.CONSUMER
+                || machine.getCapacityLong() <= 0) return -1;
         long before = machine.getChargeLong(source, owner);
         if (before < cost) return -1;
 
@@ -594,7 +613,10 @@ public final class NetworkStorage {
                     throw new IllegalStateException("Source changed during Quantum production");
                 }
                 if (remainder == offered) return remainder;
-                machine.removeCharge(source, (long) cost, owner);
+                // These three consumers use the core's plain long field, without capacitor visuals.
+                // removeCharge logs and absorbs a rejected submission *after* the field can change.
+                // Preserve the exception so that cache readback alone cannot authorize local output.
+                owner.setData("energy-charge", Long.toString(before - cost));
                 if (!ownsSource(source, owner, menu, machine) || machine.getChargeLong(source, owner) != before - cost
                         || !Long.toString(before - cost).equals(owner.getData("energy-charge"))) {
                     throw new IllegalStateException("Quantum energy debit could not be verified");
@@ -612,7 +634,7 @@ public final class NetworkStorage {
                                       EnergyNetComponent machine) {
         return owner.isDataLoaded() && !owner.isPendingRemove() && owner.getBlockMenu() == menu
                 && StorageCacheUtils.getBlock(source) == owner && SlimefunItem.getById(owner.getSfId()) == machine
-                && !OUTPUT_HOLDS.contains(source) && owner.getData(OUTPUT_HOLD_KEY) == null;
+                && !suspended(source) && owner.getData(OUTPUT_HOLD_KEY) == null;
     }
 
     // Resolve once per cache class, including the optional historical int-only
