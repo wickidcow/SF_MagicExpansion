@@ -99,35 +99,40 @@ jobs:
           printf "name: MagicExpansionNoveltyContainerProbe\nmain: audit.NoveltyContainerProbe\nversion: '1'\napi-version: '1.21.11'\ndepend: [Slimefun, magicexpansion]\n" > audit/classes/novelty-container/plugin.yml
           jar --create --file audit/NoveltyContainerProbe.jar -C audit/classes/novelty-container .
 
-      - name: Obtain exact unpublished Networks bulk candidate for paired lanes only
-        if: matrix.bulk == 'true' && matrix.current != 'true'
+      - name: Verify released Networks bulk fixture for both core baselines
+        if: matrix.bulk == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581 > audit/networks-artifact.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/15941417581/zip > audit/networks-candidate.jar
+          gh api repos/wickidcow/SF_NetworksExp/releases/tags/v1.0.71 > audit/networks-release.json
+          gh api repos/wickidcow/SF_NetworksExp/git/ref/tags/v1.0.71 > audit/networks-tag.json
+          gh release download v1.0.71 --repo wickidcow/SF_NetworksExp \
+            --pattern SF_Networks1.0.71.jar --dir audit
           python3 - <<'PY'
           import hashlib, json, zipfile
           from pathlib import Path
-          meta=json.loads(Path('audit/networks-artifact.json').read_text())
-          assert meta['id']==15941417581 and not meta['expired']
-          assert meta['workflow_run']['id']==47540748367
-          assert meta['workflow_run']['head_sha']=='b01af13f8162d1000cec289923a34ea8837ff37c'
-          assert meta['name']=='SF_Networks1.0.70.jar'
-          expected='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
-          raw=Path('audit/networks-candidate.jar')
-          if hashlib.sha256(raw.read_bytes()).hexdigest()!=expected:
-              # GitHub can wrap a single raw artifact in a transport ZIP.
-              with zipfile.ZipFile(raw) as archive:
-                  assert archive.namelist()==['SF_Networks1.0.70.jar']
-                  content=archive.read('SF_Networks1.0.70.jar')
-              raw.write_bytes(content)
-          assert raw.stat().st_size==1694071
-          assert hashlib.sha256(raw.read_bytes()).hexdigest()==expected
+          release = json.loads(Path('audit/networks-release.json').read_text())
+          tag = json.loads(Path('audit/networks-tag.json').read_text())
+          source = '411416714c0d257a54193610f20f72067258bf09'
+          digest = 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'
+          raw = Path('audit/SF_Networks1.0.71.jar')
+          if not __debug__:
+              raise RuntimeError('Networks qualification requires assertions')
+          assert release['id'] == 483478459 and release['tag_name'] == 'v1.0.71'
+          assert not release['draft'] and not release['prerelease'] and release['published_at']
+          assert tag['ref'] == 'refs/tags/v1.0.71' and tag['object']['type'] == 'commit'
+          assert tag['object']['sha'] == source == release['target_commitish']
+          asset, = [a for a in release['assets'] if a['name'] == raw.name]
+          assert asset['id'] == 885859534 and asset['state'] == 'uploaded'
+          assert asset['size'] == raw.stat().st_size == 1932100
+          assert asset['digest'] == 'sha256:' + digest
+          assert hashlib.sha256(raw.read_bytes()).hexdigest() == digest
           with zipfile.ZipFile(raw) as jar:
-              assert jar.testzip() is None
+              assert jar.testzip() is None and len(jar.namelist()) == len(set(jar.namelist()))
               assert 'io/github/sefiraat/networks/slimefun/network/NetworkQuantumStorage.class' in jar.namelist()
+              parser = jar.read('com/balugaq/netex/api/enums/MinecraftReleaseVersion.class')
+              assert hashlib.sha256(parser).hexdigest() == '1678cbcc8746f0fc2d6a6b6eb70d63b1c7d96962bffb8e054463b455a6576699'
           PY
 
       - name: Build disposable full 45-addon bundle with exact candidate
@@ -202,13 +207,13 @@ jobs:
                   del old_other[previous]
                   del members[previous]
                   assert len(old_other)==43
-                  network_name='SF_Networks1.0.70.jar'
+                  network_name='SF_Networks1.0.71.jar'
                   assert network_name not in members
-                  network_bytes=Path('audit/networks-candidate.jar').read_bytes()
+                  network_bytes=(Path('audit') / network_name).read_bytes()
                   network_digest=hashlib.sha256(network_bytes).hexdigest()
-                  assert network_digest=='963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b'
-                  network_row.update(jar=network_name, source_jar=network_name, version='1.0.70',
-                                     sha256=network_digest, commit='b01af13f8162d1000cec289923a34ea8837ff37c')
+                  assert network_digest=='b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'
+                  network_row.update(jar=network_name, source_jar=network_name, version='1.0.71',
+                                     sha256=network_digest, commit='411416714c0d257a54193610f20f72067258bf09')
                   members[network_name]=network_bytes
               del members[old_jar]
               rows[0].update(
@@ -226,10 +231,9 @@ jobs:
                   'publication':'NOT_PUBLISHED',
               }
               if paired:
-                  manifest['item_catalog_audit']['networks_candidate']={
-                      'commit':'b01af13f8162d1000cec289923a34ea8837ff37c',
-                      'sha256':network_digest,'artifact':15941417581,'run':47540748367,
-                      'publication':'NOT_PUBLISHED',
+                  manifest['item_catalog_audit']['networks_release']={
+                      'commit':'411416714c0d257a54193610f20f72067258bf09',
+                      'sha256':network_digest,'asset':885859534,'tag':'v1.0.71',
                   }
               members['SF_ADDON_MANIFEST.json']=(json.dumps(manifest,indent=2)+'\n').encode()
               members['SHA256SUMS.txt']=''.join(
@@ -260,7 +264,7 @@ jobs:
           p.write_text(text.replace(needle,needle+'server-ip=127.0.0.1\nserver-port=0\n'))
           PY
 
-      - name: Prepare exact current r160 paired fixture (unpublished candidates)
+      - name: Prepare exact r160 core with released Networks and candidate MagicExpansion
         if: matrix.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -270,21 +274,6 @@ jobs:
           mkdir -p audit/current
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899 > audit/current/core.json
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486 > audit/current/bundle.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/runs/49429589279 > audit/current/networks-run.json
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103 > audit/current/networks.json
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          run=json.loads(Path('audit/current/networks-run.json').read_text())
-          if (run.get('id') != 49429589279 or
-              run.get('head_sha') != '95cd17f501789accbb220de0167e5bdf90c6aeeb' or
-              run.get('repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
-              run.get('head_repository', {}).get('full_name') != 'wickidcow/SF_NetworksExp' or
-              run.get('path') != '.github/workflows/build.yml' or
-              run.get('event') != 'pull_request' or run.get('run_attempt') != 1 or
-              run.get('status') != 'completed' or run.get('conclusion') != 'success'):
-              raise SystemExit('Exact Networks 1.0.71 source run is not qualified')
-          PY
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -293,21 +282,16 @@ jobs:
                'Slimefun-Legacy4.1.83.jar', 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'),
               ('bundle', 15913101486, 47459965147, '426d9a6bcd9f2085c0483ff8880ec8819e602b4a',
                'SF_Addons_1.21.11-26.3', 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'),
-              ('networks', 16829251103, 49429589279, '95cd17f501789accbb220de0167e5bdf90c6aeeb',
-               'SF_Networks1.0.71.jar', 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'),
           ):
               meta=json.loads(Path(f'audit/current/{name}.json').read_text())
               assert meta['id']==aid and not meta['expired'] and meta['name']==artifact
               assert meta['workflow_run']['id']==run and meta['workflow_run']['head_sha']==source
               assert meta['digest']=='sha256:'+digest
-              if name == 'networks' and meta.get('size_in_bytes') != 1932100:
-                  raise SystemExit('Unexpected Networks raw artifact size')
           PY
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899/zip > audit/current/core.zip
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486/zip > audit/current/bundle.zip
-          gh api repos/wickidcow/SF_NetworksExp/actions/artifacts/16829251103/zip > audit/current/networks.zip
           python3 scripts/prepare_current_pair.py audit/current/core.zip audit/current/bundle.zip \
-            audit/current/networks.zip target/SF_MagicExpansion1.1.24.jar "$(cat audit/source-commit.txt)" audit \
+            audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.24.jar "$(cat audit/source-commit.txt)" audit \
             | tee audit/current/preparation.txt
           grep -Fq R160_PAIR_PREPARATION_PASS audit/current/preparation.txt
           python3 - <<'PY'
@@ -468,7 +452,8 @@ jobs:
           name: magicexpansion-item-catalog-${{ matrix.lane }}
           path: |
             audit/build.log
-            audit/networks-artifact.json
+            audit/networks-release.json
+            audit/networks-tag.json
             audit/current/*.json
             audit/current/preparation.txt
             audit/source-commit.txt
