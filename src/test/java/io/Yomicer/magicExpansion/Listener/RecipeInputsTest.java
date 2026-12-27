@@ -2,6 +2,7 @@ package io.Yomicer.magicExpansion.Listener;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.github.thebusybiscuit.slimefun4.utils.itemstack.ItemStackWrapper;
 import java.util.List;
 import java.util.Map;
 import org.bukkit.Material;
@@ -31,6 +32,17 @@ class RecipeInputsTest {
         a.setAmount(17);
         assertEquals(2, result.keySet().iterator().next().getAmount());
         assertThrows(UnsupportedOperationException.class, result::clear);
+    }
+
+    @Test void readOnlySlimefunViewsKeepTheirOwnComponents() {
+        var key = new NamespacedKey("fixture", "stock");
+        ItemStack stock = new ItemStack(Material.PAPER, 3);
+        stock.editMeta(m -> m.getPersistentDataContainer().set(key, PersistentDataType.LONG, 91L));
+        var view = ItemStackWrapper.wrap(stock);
+        var inputs = RecipeInputs.snapshot(new ItemStack[]{view, new ItemStack(Material.PAPER), stock});
+        assertEquals(List.of(6, 1), List.copyOf(inputs.values()));
+        assertEquals(3, view.getAmount());
+        assertEquals(91L, view.getItemMeta().getPersistentDataContainer().get(key, PersistentDataType.LONG));
     }
 
     @Test void compactGridAndLargeRecipePreserveMapSemantics() {

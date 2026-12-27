@@ -1,5 +1,6 @@
 package io.Yomicer.magicExpansion.Listener;
 
+import io.github.thebusybiscuit.slimefun4.utils.itemstack.ItemStackWrapper;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
@@ -25,8 +26,18 @@ final class RecipeInputs {
         int size = 0;
         for (ItemStack input : recipe) {
             if (input == null || input.getType() == Material.AIR) continue;
+            // A Slimefun read-only view exposes its components through its cached
+            // metadata and rejects clone(). Materialize only that kind of view.
+            if (input instanceof ItemStackWrapper view) {
+                input = new ItemStack(view.getType(), view.getAmount());
+                if (view.hasItemMeta() && !input.setItemMeta(view.getItemMeta())) {
+                    throw new IllegalArgumentException("Unable to copy read-only recipe metadata");
+                }
+            }
             int i = 0;
-            while (i < size && !keys[i].isSimilar(input)) i++;
+            // A Bukkit copy can wrap a Slimefun definition. Paper unwraps only
+            // one level of the argument, so pass the detached key on the right.
+            while (i < size && !input.isSimilar(keys[i])) i++;
             if (i == size) keys[size++] = input.clone();
             amounts[i] = Math.addExact(amounts[i], input.getAmount());
         }
