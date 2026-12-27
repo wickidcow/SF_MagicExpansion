@@ -67,14 +67,6 @@ for required in (
     "426d9a6bcd9f2085c0483ff8880ec8819e602b4a",
     "15906233899",
     "15913101486",
-    "16829251103",
-    "audit/current/networks-run.json",
-    "Exact Networks 1.0.71 source run is not qualified",
-    "1932100",
-    "49429589279",
-    "95cd17f501789accbb220de0167e5bdf90c6aeeb",
-    "SF_Networks1.0.71.jar",
-    "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa",
     "scripts/prepare_current_pair.py",
     "target/SF_MagicExpansion1.1.24.jar",
     "R160_PAIR_PREPARATION_PASS",
@@ -82,13 +74,20 @@ for required in (
     assert required in workflow, f"Missing exact r160 paired evidence: {required}"
 for required in (
     "if: matrix.bulk == 'true'",
-    "15941417581",
-    "47540748367",
-    "b01af13f8162d1000cec289923a34ea8837ff37c",
-    "963c82b0c8e3032a3d7f4a4bb810c83db9aae0d5fea8804dc0db34e93f52d46b",
+    "releases/tags/v1.0.71",
+    "git/ref/tags/v1.0.71",
+    "411416714c0d257a54193610f20f72067258bf09",
+    "483478459",
+    "885859534",
+    "1932100",
+    "SF_Networks1.0.71.jar",
+    "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa",
+    "assert hashlib.sha256(raw.read_bytes()).hexdigest() == digest",
+    "audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.24.jar",
+    "network_bytes=(Path('audit') / network_name).read_bytes()",
     "LIVE_STACKED_NETWORKS_BULK_PASS",
 ):
     assert required in workflow, f"Missing pinned paired runtime evidence: {required}"
 assert "gh release upload" not in workflow
 assert "v4.1.76" not in workflow
-print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline, two historical paired and two current r160 paired runtime lanes")
+print("PASS: first-created 54-slot resource menu is validated on four unchanged baseline, two published-core paired and two r160 paired runtime lanes")

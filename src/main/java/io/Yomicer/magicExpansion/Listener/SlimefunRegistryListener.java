@@ -12,6 +12,7 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -36,24 +37,20 @@ public class SlimefunRegistryListener implements Listener {
     @EventHandler
     public void onSlimefunRegistryFinalized(SlimefunItemRegistryFinalizedEvent event) {
 
-        loadRecipes(ENHANCED_CRAFTING_TABLE_RECIPES, RecipeType.ENHANCED_CRAFTING_TABLE);
-        loadRecipes(ARMOR_FORGE_RECIPES, RecipeType.ARMOR_FORGE);
-        loadRecipes(ANCIENT_ALTAR_RECIPES, RecipeType.ANCIENT_ALTAR);
-        loadRecipes(GOLD_PAN_RECIPES, RecipeType.GOLD_PAN);
-        loadRecipes(HEATED_PRESSURE_CHAMBER_RECIPES, RecipeType.HEATED_PRESSURE_CHAMBER);
-        loadRecipes(MAGIC_WORKBENCH_RECIPES, RecipeType.MAGIC_WORKBENCH);
-        loadRecipes(ORE_CRUSHER_RECIPES, RecipeType.ORE_CRUSHER);
-
-    }
-
-    private void loadRecipes(List<Map<String, Integer>> Recipes, RecipeType type) {
-
-        // 在类加载时预加载所有 SMELTERY 类型的配方
-        List<SlimefunItem> smelteryItems = Slimefun.getRegistry().getAllSlimefunItems().stream()
-                .filter(item -> item.getRecipeType() == type)
-                .toList();
-
-        for (SlimefunItem item : smelteryItems) {
+        // RecipeType matching has always used reference identity. Keep the original
+        // registry source and relative item order within each machine.
+        Map<RecipeType, List<Map<String, Integer>>> targets = new IdentityHashMap<>();
+        targets.put(RecipeType.ENHANCED_CRAFTING_TABLE, ENHANCED_CRAFTING_TABLE_RECIPES);
+        targets.put(RecipeType.ARMOR_FORGE, ARMOR_FORGE_RECIPES);
+        targets.put(RecipeType.ANCIENT_ALTAR, ANCIENT_ALTAR_RECIPES);
+        targets.put(RecipeType.GOLD_PAN, GOLD_PAN_RECIPES);
+        targets.put(RecipeType.HEATED_PRESSURE_CHAMBER, HEATED_PRESSURE_CHAMBER_RECIPES);
+        targets.put(RecipeType.MAGIC_WORKBENCH, MAGIC_WORKBENCH_RECIPES);
+        targets.put(RecipeType.ORE_CRUSHER, ORE_CRUSHER_RECIPES);
+        for (SlimefunItem item : Slimefun.getRegistry().getAllSlimefunItems()) {
+            if (item == null) continue;
+            var target = targets.get(item.getRecipeType());
+            if (target == null) continue;
             ItemStack[] recipe = item.getRecipe();
             Map<String, Integer> recipeMap = new HashMap<>();
 
@@ -81,7 +78,7 @@ public class SlimefunRegistryListener implements Listener {
             }
 
             // 将整合后的配方存入列表
-            Recipes.add(recipeMap);
+            target.add(recipeMap);
         }
 
     }

@@ -12,7 +12,7 @@ CORE_SOURCE = '426d9a6bcd9f2085c0483ff8880ec8819e602b4a'
 CORE_SHA = 'cb29686b9bfc0641d5e845abcd4e2485303c043942c02c2ae0b9bdd68fc7f4ee'
 BUNDLE_SHA = '7c8f13f81dfe2ffa87240a312059222148460a91fedba3f3afffcaf63f7af040'
 BUNDLE_TRANSPORT_SHA = 'b85dd8ae02d90c156afa5b9da91404109a8286c1e65261f06a4596b79f4c314e'
-NETWORK_SOURCE = '95cd17f501789accbb220de0167e5bdf90c6aeeb'
+NETWORK_SOURCE = '411416714c0d257a54193610f20f72067258bf09'
 NETWORK_SHA = 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'
 NETWORK_NAME = 'SF_Networks1.0.71.jar'
 NETWORK_BASELINE_NAME = 'SF_Networks1.0.70.jar'
@@ -87,7 +87,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         f"{r['sha256']}  {r['jar']}" for r in rows)
     candidates = {
         'wickidcow/SF_NetworksExp': (NETWORK_NAME, '5f1823ef3bfdf48dd7138fc8dff76f68d3062c51',
-                                    NETWORK_SOURCE, network, 16829251103),
+                                    NETWORK_SOURCE, network, 885859534),
         'wickidcow/SF_MagicExpansion': (MAGIC_NAME, '015fe33d409f873fb1d31f0a09734f89277edf31',
                                        source, magic, None),
     }
@@ -96,7 +96,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     for row in rows:
         if row['repository'] not in candidates:
             continue
-        name, previous, commit, data, artifact = candidates[row['repository']]
+        name, previous, commit, data, release_asset = candidates[row['repository']]
         old_name = NETWORK_BASELINE_NAME if name == NETWORK_NAME else MAGIC_BASELINE_NAME
         old_version = '1.0.70' if name == NETWORK_NAME else '1.1.23'
         assert row['jar'] == old_name and row['commit'] == previous and row['version'] == old_version
@@ -108,8 +108,11 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
                     'storage_pair_receipt', 'platform_support_evidence'):
             row.pop(key, None)
         row.update(commit=commit, jar=name, source_jar=name,
-                   version='1.0.71' if name == NETWORK_NAME else '1.1.24', sha256=sha(data),
-                   experimental_candidate={'publication': 'NOT_PUBLISHED', 'artifact': artifact})
+                   version='1.0.71' if name == NETWORK_NAME else '1.1.24', sha256=sha(data))
+        if release_asset is not None:
+            row['fixture_release'] = {'tag': 'v1.0.71', 'asset': release_asset}
+        else:
+            row['experimental_candidate'] = {'publication': 'NOT_PUBLISHED', 'artifact': None}
         members[name] = data
     manifest['item_catalog_audit'] = {'publication': 'NOT_PUBLISHED', 'baseline_revision': 160,
                                       'baseline_bundle_sha256': BUNDLE_SHA, 'core_sha256': CORE_SHA,
@@ -135,7 +138,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     assert all(sha(actual[r['jar']]) == r['sha256'] for r in final_rows)
     assert sorted(actual['SHA256SUMS.txt'].decode().splitlines()) == sorted(
         f"{r['sha256']}  {r['jar']}" for r in final_rows)
-    print('R160_PAIR_PREPARATION_PASS: 43 other addons byte-identical; two unpublished candidates')
+    print('R160_PAIR_PREPARATION_PASS: 43 other addons byte-identical; released Networks and candidate MagicExpansion')
 
 
 if __name__ == '__main__':
