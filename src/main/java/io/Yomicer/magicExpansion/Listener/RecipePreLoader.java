@@ -5,7 +5,6 @@ import io.github.thebusybiscuit.slimefun4.api.events.SlimefunItemRegistryFinaliz
 import io.github.thebusybiscuit.slimefun4.api.items.SlimefunItem;
 import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.implementation.Slimefun;
-import org.bukkit.Material;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.inventory.ItemStack;
@@ -32,85 +31,29 @@ public class RecipePreLoader implements Listener {
 
         long start = System.currentTimeMillis();
 
-        loadRecipes(ENHANCED_CRAFTING_TABLE_RECIPES, RecipeType.ENHANCED_CRAFTING_TABLE);
-        loadRecipes(ARMOR_FORGE_RECIPES, RecipeType.ARMOR_FORGE);
-        loadRecipes(ANCIENT_ALTAR_RECIPES, RecipeType.ANCIENT_ALTAR);
-        loadRecipes(GOLD_PAN_RECIPES, RecipeType.GOLD_PAN);
-        loadRecipes(HEATED_PRESSURE_CHAMBER_RECIPES, RecipeType.HEATED_PRESSURE_CHAMBER);
-        loadRecipes(MAGIC_WORKBENCH_RECIPES, RecipeType.MAGIC_WORKBENCH);
-        loadRecipes(ORE_CRUSHER_RECIPES, RecipeType.ORE_CRUSHER);
-
+        // RecipeType matching has always used reference identity. Keep the original
+        // registry source and relative item order within each machine.
+        Map<RecipeType, List<Map<ItemStack, Integer>>> targets = new IdentityHashMap<>();
+        targets.put(RecipeType.ENHANCED_CRAFTING_TABLE, ENHANCED_CRAFTING_TABLE_RECIPES);
+        targets.put(RecipeType.ARMOR_FORGE, ARMOR_FORGE_RECIPES);
+        targets.put(RecipeType.ANCIENT_ALTAR, ANCIENT_ALTAR_RECIPES);
+        targets.put(RecipeType.GOLD_PAN, GOLD_PAN_RECIPES);
+        targets.put(RecipeType.HEATED_PRESSURE_CHAMBER, HEATED_PRESSURE_CHAMBER_RECIPES);
+        targets.put(RecipeType.MAGIC_WORKBENCH, MAGIC_WORKBENCH_RECIPES);
+        targets.put(RecipeType.ORE_CRUSHER, ORE_CRUSHER_RECIPES);
+        for (SlimefunItem item : Slimefun.getRegistry().getSlimefunItemIds().values()) {
+            if (item == null) continue;
+            var target = targets.get(item.getRecipeType());
+            if (target == null) continue;
+            var inputs = RecipeInputs.snapshot(item.getRecipe());
+            if (!inputs.isEmpty()) target.add(inputs);
+        }
+        targets.forEach((type, recipes) ->
+                Debug.logInfo("Loaded [" + getRecipeTypeName(type) + "] recipe type: " + recipes.size() + " items"));
         long time = System.currentTimeMillis() - start;
         Debug.logInfo("✅ Recipe preload completed in " + time + "ms");
     }
 
-    /**
-     * 加载指定 RecipeType 的所有配方
-     */
-    private void loadRecipes(List<Map<ItemStack, Integer>> recipeList, RecipeType type) {
-        if (recipeList == null || type == null) return;
-
-        // ✅ 最兼容方式获取所有物品:通过 SlimefunRegistry
-        Map<?, SlimefunItem> items = Slimefun.getRegistry().getSlimefunItemIds();
-
-        int count = 0;
-
-        for (SlimefunItem item : items.values()) {
-            if (item == null) continue;
-
-            // 检查 RecipeType 是否匹配
-            if (item.getRecipeType() != type) {
-                continue;
-            }
-
-            ItemStack[] recipe = item.getRecipe();
-            if (recipe == null || recipe.length == 0) continue;
-
-            // 检查是否有有效材料
-            boolean hasIngredient = false;
-            for (ItemStack ing : recipe) {
-                if (ing != null && ing.getType() != Material.AIR) {
-                    hasIngredient = true;
-                    break;
-                }
-            }
-            if (!hasIngredient) continue;
-
-            Map<ItemStack, Integer> recipeMap = new HashMap<>();
-
-            for (ItemStack ingredient : recipe) {
-                if (ingredient == null || ingredient.getType() == Material.AIR) {
-                    continue;
-                }
-
-                // 合并相同物品
-                boolean merged = false;
-                for (ItemStack key : recipeMap.keySet()) {
-                    if (isSimilar(key, ingredient)) {
-                        recipeMap.put(key, recipeMap.get(key) + ingredient.getAmount());
-                        merged = true;
-                        break;
-                    }
-                }
-
-                if (!merged) {
-                    recipeMap.put(ingredient.clone(), ingredient.getAmount());
-                }
-            }
-
-            if (!recipeMap.isEmpty()) {
-                recipeList.add(Collections.unmodifiableMap(new HashMap<>(recipeMap)));
-                count++;
-            }
-        }
-
-        // ✅ 显示机器名称(fallback 到 toString)
-        String typeName = getRecipeTypeName(type);
-        Debug.logInfo("Loaded [" + typeName + "] recipe type: " + count + " items");
-    }
-    /**
-     * 获取 RecipeType 的显示名称(尽可能友好)
-     */
     private String getRecipeTypeName(RecipeType type) {
         // 如果你有自定义名称映射,可以在这里加
         Map<RecipeType, String> NAMES = new HashMap<>();
@@ -126,18 +69,6 @@ public class RecipePreLoader implements Listener {
     }
 
 
-    /**
-     * 判断两个 ItemStack 是否相似(类型相同即可,或可扩展 NBT 比较)
-     */
-    private boolean isSimilar(ItemStack a, ItemStack b) {
-        if (a == null || b == null) return false;
-        if (a.getType() != b.getType()) return false;
-        return a.getDurability() == b.getDurability();
-    }
-
-    /**
-     * 初始化或获取列表
-     */
     private static List<Map<ItemStack, Integer>> getOrCreateList(RecipeType type) {
         List<Map<ItemStack, Integer>> list = new ArrayList<>();
         RECIPES_BY_TYPE.put(type, Collections.unmodifiableList(list));
