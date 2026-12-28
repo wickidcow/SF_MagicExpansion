@@ -291,7 +291,7 @@ jobs:
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15906233899/zip > audit/current/core.zip
           gh api repos/wickidcow/Slimefun-Legacy/actions/artifacts/15913101486/zip > audit/current/bundle.zip
           python3 scripts/prepare_current_pair.py audit/current/core.zip audit/current/bundle.zip \
-            audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.24.jar "$(cat audit/source-commit.txt)" audit \
+            audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.25.jar "$(cat audit/source-commit.txt)" audit \
             | tee audit/current/preparation.txt
           grep -Fq R160_PAIR_PREPARATION_PASS audit/current/preparation.txt
           python3 - <<'PY'

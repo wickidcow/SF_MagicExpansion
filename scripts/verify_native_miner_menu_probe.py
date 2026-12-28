@@ -68,7 +68,7 @@ for required in (
     "15906233899",
     "15913101486",
     "scripts/prepare_current_pair.py",
-    "target/SF_MagicExpansion1.1.24.jar",
+    "target/SF_MagicExpansion1.1.25.jar",
     "R160_PAIR_PREPARATION_PASS",
 ):
     assert required in workflow, f"Missing exact r160 paired evidence: {required}"
@@ -83,7 +83,7 @@ for required in (
     "SF_Networks1.0.71.jar",
     "b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa",
     "assert hashlib.sha256(raw.read_bytes()).hexdigest() == digest",
-    "audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.24.jar",
+    "audit/SF_Networks1.0.71.jar target/SF_MagicExpansion1.1.25.jar",
     "network_bytes=(Path('audit') / network_name).read_bytes()",
     "LIVE_STACKED_NETWORKS_BULK_PASS",
 ):
