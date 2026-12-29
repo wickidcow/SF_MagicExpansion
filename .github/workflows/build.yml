@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  VERSION: "1.1.25"
-  OUTPUT_NAME: "SF_MagicExpansion1.1.25.jar"
+  VERSION: "1.1.26"
+  OUTPUT_NAME: "SF_MagicExpansion1.1.26.jar"
 
 concurrency:
   group: magicexpansion-${{ github.workflow }}-${{ github.ref }}
