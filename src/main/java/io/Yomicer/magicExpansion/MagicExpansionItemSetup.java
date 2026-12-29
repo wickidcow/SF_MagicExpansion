@@ -1693,11 +1693,9 @@ public final class MagicExpansionItemSetup {
                 SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.BOOK), SlimefunItems.MAGIC_SUGAR,
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
         }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_REED_JIANJIA, 64)).register(plugin);
-        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_REED_LUXUE, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.SNOWBALL), SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
-        }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_REED_LUXUE, 64)).register(plugin);
+        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_REED_LUXUE,
+                RecipeType.ENHANCED_CRAFTING_TABLE, WaterCloudLureRecipe.REED_LUXUE.grid(SlimefunItems.MAGIC_SUGAR),
+                sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_REED_LUXUE, 64)).register(plugin);
         new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_REED_WEILU, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
                 SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.GLASS_BOTTLE), SlimefunItems.MAGIC_SUGAR,
@@ -1714,16 +1712,12 @@ public final class MagicExpansionItemSetup {
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
         }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_REED_LUYA, 64)).register(plugin);
 
-        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_NINGSHUANG, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.SNOWBALL), SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
-        }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_NINGSHUANG, 64)).register(plugin);
-        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_LUOXU, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.FEATHER), SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
-        }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_LUOXU, 64)).register(plugin);
+        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_NINGSHUANG,
+                RecipeType.ENHANCED_CRAFTING_TABLE, WaterCloudLureRecipe.HANJIANG_NINGSHUANG.grid(SlimefunItems.MAGIC_SUGAR),
+                sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_NINGSHUANG, 64)).register(plugin);
+        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_LUOXU,
+                RecipeType.ENHANCED_CRAFTING_TABLE, WaterCloudLureRecipe.HANJIANG_LUOXU.grid(SlimefunItems.MAGIC_SUGAR),
+                sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_LUOXU, 64)).register(plugin);
         new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_HANJIANG_BINGPO, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
                 SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.ICE), SlimefunItems.MAGIC_SUGAR,
@@ -1755,11 +1749,9 @@ public final class MagicExpansionItemSetup {
                 SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.LILY_PAD), SlimefunItems.MAGIC_SUGAR,
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
         }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_LIANBAI, 64)).register(plugin);
-        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_XIAOFENG, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.FEATHER), SlimefunItems.MAGIC_SUGAR,
-                SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR
-        }, sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_XIAOFENG, 64)).register(plugin);
+        new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_XIAOFENG,
+                RecipeType.ENHANCED_CRAFTING_TABLE, WaterCloudLureRecipe.XIYU_XIAOFENG.grid(SlimefunItems.MAGIC_SUGAR),
+                sfItemAmount(FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_XIAOFENG, 64)).register(plugin);
         new UnplaceableBlock(magicexpansionfishing, FISH_LURE_BETWEEN_WATER_CLOUD_XIYU_XIEYING, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
                 SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR, SlimefunItems.MAGIC_SUGAR,
                 SlimefunItems.MAGIC_SUGAR, new ItemStack(Material.OAK_SAPLING), SlimefunItems.MAGIC_SUGAR,
