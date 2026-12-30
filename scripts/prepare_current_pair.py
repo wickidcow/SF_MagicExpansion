@@ -17,7 +17,7 @@ NETWORK_SHA = 'b2f04a094db65f81d8878b3c3c747bfe0401dd52c19e160152b59d4adb7712fa'
 NETWORK_NAME = 'SF_Networks1.0.71.jar'
 NETWORK_BASELINE_NAME = 'SF_Networks1.0.70.jar'
 MAGIC_BASELINE_NAME = 'SF_MagicExpansion1.1.23.jar'
-MAGIC_NAME = 'SF_MagicExpansion1.1.25.jar'
+MAGIC_NAME = 'SF_MagicExpansion1.1.26.jar'
 BUNDLE_NAME = 'SF_Addons_1.21.11-26.3.zip'
 CORE_NAME = 'Slimefun-Legacy4.1.83.jar'
 
@@ -75,7 +75,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
         if sha(parser) != '1678cbcc8746f0fc2d6a6b6eb70d63b1c7d96962bffb8e054463b455a6576699':
             raise ValueError('Unexpected corrected Networks parser bytes')
 
-    verify_jar(magic, 'magicexpansion', '1.1.25')
+    verify_jar(magic, 'magicexpansion', '1.1.26')
     members = archive(baseline)
     manifest = json.loads(members['SF_ADDON_MANIFEST.json'])
     assert manifest['bundle_revision'] == 160 and manifest['core_source_commit'] == CORE_SOURCE
@@ -108,7 +108,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
                     'storage_pair_receipt', 'platform_support_evidence'):
             row.pop(key, None)
         row.update(commit=commit, jar=name, source_jar=name,
-                   version='1.0.71' if name == NETWORK_NAME else '1.1.25', sha256=sha(data))
+                   version='1.0.71' if name == NETWORK_NAME else '1.1.26', sha256=sha(data))
         if release_asset is not None:
             row['fixture_release'] = {'tag': 'v1.0.71', 'asset': release_asset}
         else:
@@ -134,7 +134,7 @@ def prepare(core_path, bundle_path, network_path, magic_path, source, out):
     final_rows = json.loads(actual['SF_ADDON_MANIFEST.json'])['addons']
     assert {n for n in actual if n.endswith('.jar')} == {r['jar'] for r in final_rows}
     assert {(r['jar'], r['version'], r['commit']) for r in final_rows if r['repository'] in candidates} == {
-        (NETWORK_NAME, '1.0.71', NETWORK_SOURCE), (MAGIC_NAME, '1.1.25', source)}
+        (NETWORK_NAME, '1.0.71', NETWORK_SOURCE), (MAGIC_NAME, '1.1.26', source)}
     assert all(sha(actual[r['jar']]) == r['sha256'] for r in final_rows)
     assert sorted(actual['SHA256SUMS.txt'].decode().splitlines()) == sorted(
         f"{r['sha256']}  {r['jar']}" for r in final_rows)
