@@ -8,13 +8,16 @@ import io.github.thebusybiscuit.slimefun4.api.recipes.RecipeType;
 import io.github.thebusybiscuit.slimefun4.core.attributes.NotPlaceable;
 import io.github.thebusybiscuit.slimefun4.core.handlers.ItemUseHandler;
 import io.github.thebusybiscuit.slimefun4.implementation.items.SimpleSlimefunItem;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.NamespacedKey;
 import org.bukkit.event.Event;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public class MagicWand extends SimpleSlimefunItem<ItemUseHandler> implements NotPlaceable {
@@ -25,23 +28,21 @@ public class MagicWand extends SimpleSlimefunItem<ItemUseHandler> implements Not
 
     @Override
     public void preRegister() {
-        ItemStack itemStack = getItem();
-        ItemMeta meta = itemStack.getItemMeta();
+        NamespacedKey key = MagicExpansion.getInstance().getPluginInitializer().getAltarWandKey();
+        getItem().editMeta(meta -> prepareWand(meta, key));
+    }
 
-        if (meta != null) {
-            meta.setDisplayName(ColorGradient.getRandomGradientName("MagicWand"));
-            meta.getPersistentDataContainer().set(
-                    MagicExpansion.getInstance().getPluginInitializer().getAltarWandKey(),
-                    PersistentDataType.BYTE,
-                    (byte) 1
-            );
-            List<String> lore = new ArrayList<>();
-            lore.add(ColorGradient.getRandomGradientName("Right-click the dispenser"));
-            lore.add(ColorGradient.getRandomGradientName("View the required item recipe"));
-            meta.setLore(lore);
+    static void prepareWand(ItemMeta meta, NamespacedKey altarWandKey) {
+        // Random gradients made the registered template change on every restart.
+        meta.displayName(wandText("MagicWand"));
+        meta.lore(List.of(wandText("Right-click the dispenser"), wandText("View the required item recipe")));
+        meta.getPersistentDataContainer().set(altarWandKey, PersistentDataType.BYTE, (byte) 1);
+    }
 
-            itemStack.setItemMeta(meta);
-        }
+    private static Component wandText(String text) {
+        return LegacyComponentSerializer.legacySection()
+                .deserialize(ColorGradient.getGradientNameVer2(text))
+                .decoration(TextDecoration.ITALIC, false);
     }
 
     @Override
