@@ -41,11 +41,12 @@ public class RecipePreLoader implements Listener {
         targets.put(RecipeType.HEATED_PRESSURE_CHAMBER, HEATED_PRESSURE_CHAMBER_RECIPES);
         targets.put(RecipeType.MAGIC_WORKBENCH, MAGIC_WORKBENCH_RECIPES);
         targets.put(RecipeType.ORE_CRUSHER, ORE_CRUSHER_RECIPES);
+        var counter = new RecipeInputs();
         for (SlimefunItem item : Slimefun.getRegistry().getSlimefunItemIds().values()) {
             if (item == null) continue;
             var target = targets.get(item.getRecipeType());
             if (target == null) continue;
-            var inputs = RecipeInputs.snapshot(item.getRecipe());
+            var inputs = counter.snapshot(item.getRecipe());
             if (!inputs.isEmpty()) target.add(inputs);
         }
         targets.forEach((type, recipes) ->
